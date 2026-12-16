@@ -1,4 +1,9 @@
--- VenturePilot AI PostgreSQL Production Schema
+-- VenturePilot AI PostgreSQL Production Schema (Versioned & Idempotent)
+
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version TEXT PRIMARY KEY,
+  applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 CREATE TABLE IF NOT EXISTS users (
   id SERIAL PRIMARY KEY,
@@ -63,8 +68,8 @@ CREATE TABLE IF NOT EXISTS research_runs (
   model_provider TEXT DEFAULT '',
   model_name TEXT DEFAULT '',
   is_fallback INTEGER DEFAULT 0,
-  started_at TIMESTAMPTZ,
-  completed_at TIMESTAMPTZ,
+  started_at TEXT,
+  completed_at TEXT,
   duration_ms INTEGER DEFAULT 0,
   error_message TEXT DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -80,9 +85,10 @@ CREATE TABLE IF NOT EXISTS research_jobs (
   status TEXT NOT NULL DEFAULT 'queued',
   attempts INTEGER NOT NULL DEFAULT 0,
   max_attempts INTEGER NOT NULL DEFAULT 3,
-  next_run_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  next_run_at TEXT NOT NULL,
   locked_at TEXT DEFAULT '',
   locked_by TEXT DEFAULT '',
+  lease_expires_at TEXT DEFAULT '',
   last_error TEXT DEFAULT '',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -99,8 +105,8 @@ CREATE TABLE IF NOT EXISTS agent_runs (
   model_used TEXT DEFAULT '',
   is_fallback INTEGER DEFAULT 0,
   token_usage_json TEXT DEFAULT '{}',
-  started_at TIMESTAMPTZ,
-  completed_at TIMESTAMPTZ,
+  started_at TEXT,
+  completed_at TEXT,
   duration_ms INTEGER DEFAULT 0,
   tools_used TEXT DEFAULT '[]',
   findings_json TEXT DEFAULT '{}',
@@ -125,7 +131,7 @@ CREATE TABLE IF NOT EXISTS evidence_items (
   source_name TEXT DEFAULT '',
   source_excerpt TEXT DEFAULT '',
   published_date TEXT DEFAULT '',
-  retrieved_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  retrieved_at TEXT NOT NULL,
   challenged_by_human INTEGER DEFAULT 0,
   human_challenge_note TEXT DEFAULT '',
   human_review_status TEXT DEFAULT 'pending'
@@ -166,9 +172,19 @@ CREATE TABLE IF NOT EXISTS uploaded_documents (
   mime_type TEXT NOT NULL,
   size_bytes INTEGER NOT NULL,
   storage_path TEXT DEFAULT '',
+  content_base64 TEXT DEFAULT '',
   extraction_status TEXT DEFAULT 'completed',
   extraction_error TEXT DEFAULT '',
   extracted_text TEXT DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS document_chunks (
+  id SERIAL PRIMARY KEY,
+  document_id INTEGER NOT NULL REFERENCES uploaded_documents(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -196,3 +212,4 @@ CREATE INDEX IF NOT EXISTS idx_pg_projects_user ON projects(user_id);
 CREATE INDEX IF NOT EXISTS idx_pg_runs_project ON research_runs(project_id);
 CREATE INDEX IF NOT EXISTS idx_pg_jobs_status ON research_jobs(status, next_run_at);
 CREATE INDEX IF NOT EXISTS idx_pg_evidence_run ON evidence_items(research_run_id);
+CREATE INDEX IF NOT EXISTS idx_pg_doc_chunks_proj ON document_chunks(project_id);

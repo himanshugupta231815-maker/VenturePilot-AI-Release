@@ -4,38 +4,61 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-// Isolate test database in temp directory
-const tmpDb = path.join(os.tmpdir(), `vp-test-${Date.now()}.db`);
+const tmpDb = path.join(os.tmpdir(), `vp-final-test-${Date.now()}.db`);
 process.env.NODE_ENV = "test";
 process.env.SQLITE_PATH = tmpDb;
 process.env.ALLOW_DETERMINISTIC_FALLBACK = "true";
 
-const { app } = await import("../server/index.js");
+const { app, startServer } = await import("../server/index.js");
+const { closeDatabase } = await import("../server/db.js");
 const { validateExternalUrl } = await import("../server/tools/researchTools.js");
 const { validateAgentOutput } = await import("../server/agents/llmClient.js");
-const { validateFileSignature } = await import("../server/services/documentService.js");
+const { validateFileSignature, processAndStoreDocument, retrieveRelevantDocumentChunks } = await import(
+  "../server/services/documentService.js"
+);
 const { tickWorker } = await import("../server/worker.js");
 
 let server;
 let baseUrl;
 
+function extractCookies(res) {
+  const raw = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  const jar = {};
+  for (const c of raw) {
+    const [pair] = c.split(";");
+    const idx = pair.indexOf("=");
+    if (idx > 0) {
+      jar[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
+    }
+  }
+  return jar;
+}
+
+function cookieHeaders(jar, includeCsrf = true) {
+  const cookieStr = Object.entries(jar)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+  const headers = { Cookie: cookieStr };
+  if (includeCsrf && jar.vp_csrf) {
+    headers["X-CSRF-Token"] = jar.vp_csrf;
+  }
+  return headers;
+}
+
 test.before(async () => {
-  await new Promise((resolve) => {
-    server = app.listen(0, () => {
-      baseUrl = `http://127.0.0.1:${server.address().port}`;
-      resolve();
-    });
-  });
+  server = await startServer(0);
+  baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 
 test.after(async () => {
   if (server) {
     await new Promise((resolve) => server.close(resolve));
   }
+  await closeDatabase();
   try {
     fs.unlinkSync(tmpDb);
   } catch {
-    // Ignore cleanup error
+    // Ignore cleanup
   }
 });
 
@@ -78,7 +101,7 @@ test("File signature validation rejects spoofed PDF without %PDF- header", () =>
   assert.equal(validateFileSignature(Buffer.from("Hello world"), ".txt"), true);
 });
 
-test("Auth, Public Demo Read-Only, Cross-User Isolation, Job Execution, HITL & PDF E2E", async () => {
+test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, HITL & PDF E2E", async () => {
   // 1. Anonymous user cannot create project
   const anonCreate = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
@@ -87,14 +110,17 @@ test("Auth, Public Demo Read-Only, Cross-User Isolation, Job Execution, HITL & P
   });
   assert.equal(anonCreate.status, 401);
 
-  // 2. Register User A & User B
+  // 2. Register Founder A & Founder B (cookie-only; token NOT exposed in JSON!)
   const regA = await fetch(`${baseUrl}/api/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name: "Founder A", email: "foundera@example.com", password: "Password123!" }),
   });
   assert.equal(regA.status, 201);
-  const { token: tokenA } = await regA.json();
+  const regABody = await regA.json();
+  assert.equal(regABody.token, undefined, "Session token must NOT be exposed in JSON");
+  const jarA = extractCookies(regA);
+  assert.ok(jarA.vp_session && jarA.vp_csrf);
 
   const regB = await fetch(`${baseUrl}/api/auth/register`, {
     method: "POST",
@@ -102,23 +128,31 @@ test("Auth, Public Demo Read-Only, Cross-User Isolation, Job Execution, HITL & P
     body: JSON.stringify({ name: "Founder B", email: "founderb@example.com", password: "Password123!" }),
   });
   assert.equal(regB.status, 201);
-  const { token: tokenB } = await regB.json();
+  const jarB = extractCookies(regB);
 
-  // 3. Public demo project is readable but strictly read-only (403 on mutation)
+  // 3. CSRF protection rejects cookie-authenticated mutation without X-CSRF-Token
+  const noCsrfRes = await fetch(`${baseUrl}/api/projects`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarA, false) },
+    body: JSON.stringify({ title: "CSRF Test", target_market: "X", problem_statement: "Y" }),
+  });
+  assert.equal(noCsrfRes.status, 403);
+
+  // 4. Public demo project is readable but strictly read-only (403 on mutation)
   const demoRead = await fetch(`${baseUrl}/api/projects/coldchain-ai-pharma-telemetry`);
   assert.equal(demoRead.status, 200);
 
   const demoMutate = await fetch(`${baseUrl}/api/projects/coldchain-ai-pharma-telemetry/feedback`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenA}` },
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
     body: JSON.stringify({ segment: "X", pain_point: "Y", quote_or_note: "Z" }),
   });
   assert.equal(demoMutate.status, 403);
 
-  // 4. User A creates a private project -> job queued
+  // 5. Founder A creates a private project -> job queued
   const createRes = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenA}` },
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
     body: JSON.stringify({
       title: "MedRoute AI",
       category: "HealthTech",
@@ -132,26 +166,47 @@ test("Auth, Public Demo Read-Only, Cross-User Isolation, Job Execution, HITL & P
   const { project } = await createRes.json();
   assert.ok(project.slug);
 
-  // 5. User B CANNOT read, edit, approve, or download User A's private project
+  // 6. Strict approval gate rejects approving a queued/incomplete run
+  const prematureApprove = await fetch(`${baseUrl}/api/projects/${project.slug}/review`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
+    body: JSON.stringify({ decision: "approved" }),
+  });
+  assert.equal(prematureApprove.status, 400);
+
+  // 7. Store a supporting document & verify BM25 chunk retrieval
+  await processAndStoreDocument({
+    projectId: project.id,
+    userId: regABody.user.id,
+    file: {
+      originalname: "nursing-notes.txt",
+      mimetype: "text/plain",
+      size: 120,
+      buffer: Buffer.from("Home-care nursing agencies in Lyon report 45 minutes wasted on route spreadsheets daily."),
+    },
+  });
+  const retrievedChunks = await retrieveRelevantDocumentChunks(project.id, "nursing route spreadsheets", 2);
+  assert.ok(retrievedChunks.includes("nursing-notes.txt"));
+
+  // 8. Founder B CANNOT read, edit, approve, or download Founder A's private project
   const crossRead = await fetch(`${baseUrl}/api/projects/${project.slug}`, {
-    headers: { Authorization: `Bearer ${tokenB}` },
+    headers: cookieHeaders(jarB, false),
   });
   assert.equal(crossRead.status, 403);
 
   const crossReview = await fetch(`${baseUrl}/api/projects/${project.slug}/review`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenB}` },
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarB) },
     body: JSON.stringify({ decision: "approved" }),
   });
   assert.equal(crossReview.status, 403);
 
-  // 6. Execute background worker job and wait for completion
+  // 9. Execute background worker job & wait for completion
   await tickWorker();
-
   let ws;
   for (let i = 0; i < 80; i++) {
     const wsRes = await fetch(`${baseUrl}/api/projects/${project.slug}`, {
-      headers: { Authorization: `Bearer ${tokenA}` },
+      headers: cookieHeaders(jarA, false),
     });
     assert.equal(wsRes.status, 200);
     ws = await wsRes.json();
@@ -161,10 +216,10 @@ test("Auth, Public Demo Read-Only, Cross-User Isolation, Job Execution, HITL & P
   assert.equal(ws.project.status, "awaiting_review", `Run failed: ${ws.latestRun?.error_message || ""}`);
   assert.equal(ws.agentRuns.length, 5);
 
-  // 7. User A logs real customer feedback & approves report
+  // 10. Founder A logs real customer feedback & approves report
   const fbRes = await fetch(`${baseUrl}/api/projects/${project.slug}/feedback`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenA}` },
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
     body: JSON.stringify({
       segment: "Nursing Agencies",
       interviewee_role: "Lead Coordinator",
@@ -176,32 +231,32 @@ test("Auth, Public Demo Read-Only, Cross-User Isolation, Job Execution, HITL & P
 
   const approveRes = await fetch(`${baseUrl}/api/projects/${project.slug}/review`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${tokenA}` },
+    headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
     body: JSON.stringify({ decision: "approved", feedback: "Verified with nursing coordinator." }),
   });
   assert.equal(approveRes.status, 200);
 
-  // 8. Generate report & download PDF
+  // 11. Generate report & download valid PDF
   const repRes = await fetch(`${baseUrl}/api/research/${project.slug}/report`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${tokenA}` },
+    headers: cookieHeaders(jarA),
   });
   assert.equal(repRes.status, 201);
 
   const pdfRes = await fetch(`${baseUrl}/api/projects/${project.slug}/report/download`, {
-    headers: { Authorization: `Bearer ${tokenA}` },
+    headers: cookieHeaders(jarA, false),
   });
   assert.equal(pdfRes.status, 200);
   const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
   assert.equal(pdfBuf.subarray(0, 5).toString("ascii"), "%PDF-");
 
-  // 9. Logout revokes session
+  // 12. Logout revokes session
   await fetch(`${baseUrl}/api/auth/logout`, {
     method: "POST",
-    headers: { Authorization: `Bearer ${tokenA}` },
+    headers: cookieHeaders(jarA),
   });
   const afterLogout = await fetch(`${baseUrl}/api/auth/me`, {
-    headers: { Authorization: `Bearer ${tokenA}` },
+    headers: cookieHeaders(jarA, false),
   });
   assert.equal(afterLogout.status, 401);
 });

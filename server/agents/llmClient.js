@@ -2,13 +2,18 @@
  * Server-Side Free-Tier & Open-Weight LLM Client for VenturePilot AI.
  *
  * Strict Production AI Mode:
- *  - Prefers Google Gemini Free Tier (GEMINI_API_KEY / GEMINI_MODEL).
- *  - Supports Groq Free Tier, OpenRouter :free, and local Ollama when configured.
- *  - Respects ALLOW_DETERMINISTIC_FALLBACK=false (default in production).
- *  - Never silently uses paid providers or pretends a failed LLM call succeeded.
+ *  - Uses configured GEMINI_MODEL (default: gemini-3.5-flash-lite).
+ *  - Never silently switches to older/unconfigured models.
+ *  - Respects ALLOW_DETERMINISTIC_FALLBACK=false in production.
+ *  - Never exposes API keys or silently falls back to paid APIs.
  */
 
 const LLM_TIMEOUT_MS = 22000;
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
 
 export function isDeterministicFallbackAllowed() {
   return String(process.env.ALLOW_DETERMINISTIC_FALLBACK || "false").toLowerCase() === "true";
@@ -196,8 +201,7 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt) {
       }
       const json = await res.json();
       const text = json?.choices?.[0]?.message?.content || "";
-      const tokenUsage = json?.usage || {};
-      return { ok: true, text, tokenUsage };
+      return { ok: true, text, tokenUsage: json?.usage || {} };
     }
 
     if (cfg.provider === "ollama") {
@@ -235,17 +239,13 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt) {
   }
 }
 
-const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
-
-function sleep(ms) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
 async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
-  const modelsToTry =
-    cfg.provider === "gemini"
-      ? Array.from(new Set([cfg.model, "gemini-2.5-flash-lite", "gemini-2.5-flash"]))
-      : [cfg.model];
+  // Only try explicitly configured fallback models if GEMINI_FALLBACK_MODELS is set; never silently switch
+  const explicitFallbacks =
+    cfg.provider === "gemini" && process.env.GEMINI_FALLBACK_MODELS
+      ? process.env.GEMINI_FALLBACK_MODELS.split(",").map((s) => s.trim()).filter(Boolean)
+      : [];
+  const modelsToTry = Array.from(new Set([cfg.model, ...explicitFallbacks]));
 
   let lastRes = null;
   for (const modelName of modelsToTry) {
@@ -253,7 +253,7 @@ async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
     for (let attempt = 0; attempt < 3; attempt++) {
       const res = await callProviderOnce(attemptCfg, systemPrompt, userPrompt);
       if (res.ok) {
-        return { ...res, actualModel: modelName };
+        return { ...res, actualModel: modelName, switchedModel: modelName !== cfg.model };
       }
       lastRes = res;
       const isRetryable =
@@ -267,7 +267,7 @@ async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
       }
     }
   }
-  return lastRes || { ok: false, reason: "provider_unavailable", error: "Model temporarily unavailable." };
+  return lastRes || { ok: false, reason: "provider_unavailable", error: "Configured model temporarily unavailable." };
 }
 
 export async function generateStructuredJSON({ schemaName, systemPrompt, userPrompt }) {
@@ -284,11 +284,10 @@ export async function generateStructuredJSON({ schemaName, systemPrompt, userPro
       tokenUsage: {},
       durationMs: Date.now() - start,
       reason: "missing_api_key",
-      error: `No permitted LLM API key configured for AI_PROVIDER=${cfg.provider}. Configure GEMINI_API_KEY in .env (or set ALLOW_DETERMINISTIC_FALLBACK=true for dev testing).`,
+      error: `No permitted LLM API key configured for AI_PROVIDER=${cfg.provider}. Configure GEMINI_API_KEY in .env.`,
     };
   }
 
-  // Attempt 1 (with 503/429 backoff & free-tier Gemini fallback on spike)
   const first = await callProviderWithRetry(cfg, systemPrompt, userPrompt);
   if (!first.ok) {
     return {
@@ -319,7 +318,6 @@ export async function generateStructuredJSON({ schemaName, systemPrompt, userPro
     };
   }
 
-  // Correction retry once for malformed JSON or schema mismatch
   const retryPrompt = `${userPrompt}\n\nPREVIOUS RESPONSE WAS INVALID (${check.error}). Return ONLY valid JSON matching the exact schema.`;
   const second = await callProviderWithRetry({ ...cfg, model: usedModel }, systemPrompt, retryPrompt);
   if (second.ok) {
@@ -348,5 +346,32 @@ export async function generateStructuredJSON({ schemaName, systemPrompt, userPro
     durationMs: Date.now() - start,
     reason: "schema_validation_failed",
     error: `Model response failed schema validation: ${check.error}`,
+  };
+}
+
+export async function testLiveModelConnectivity() {
+  const start = Date.now();
+  const cfg = getActiveModelConfig();
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      provider: cfg.provider,
+      model: cfg.model,
+      durationMs: Date.now() - start,
+      error: "No API key configured.",
+    };
+  }
+  const res = await callProviderOnce(
+    cfg,
+    'Return strict JSON: {"ok": true}',
+    'Reply with {"ok": true}'
+  );
+  return {
+    ok: res.ok,
+    provider: cfg.provider,
+    model: cfg.model,
+    durationMs: Date.now() - start,
+    tokenUsage: res.tokenUsage || {},
+    error: res.ok ? null : res.error,
   };
 }

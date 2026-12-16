@@ -1,15 +1,17 @@
 /**
- * Modular, SSRF-Safe Research Engine for VenturePilot AI.
+ * Modular, SSRF-Pinned Research Engine for VenturePilot AI.
  *
- * Features:
- *  - Modular search provider (Tavily / Serper when SEARCH_API_KEY is set, plus Wikipedia, DuckDuckGo, HN Algolia).
- *  - Strict SSRF protection: blocks localhost, private CIDRs, cloud metadata IPs, non-HTTP schemes, and unsafe redirects.
- *  - Actual webpage content & passage extraction with size caps, timeouts, and in-memory TTL caching.
- *  - Distinct evidence states: retrieved -> source_reachable -> content_extracted -> claim_supported / unverified.
+ * Security:
+ *  - Validates URL protocol (http/https only), blocks localhost, private CIDRs, cloud metadata IPs.
+ *  - Pins the validated IP address directly in the HTTP/HTTPS transport `lookup` callback
+ *    to prevent DNS rebinding (TOCTOU) attacks, while preserving TLS SNI hostname.
+ *  - Re-validates every redirect manually up to 2 hops.
  */
 
 import dns from "node:dns/promises";
 import net from "node:net";
+import http from "node:http";
+import https from "node:https";
 
 const FETCH_TIMEOUT_MS = 5500;
 const MAX_HTML_BYTES = 250 * 1024;
@@ -26,17 +28,17 @@ function isPrivateIp(ip) {
     if (parts.length !== 4) return true;
     const [a, b] = parts;
     if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // Cloud metadata & link-local
+    if (a === 169 && b === 254) return true;
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a === 100 && b >= 64 && b <= 127) return true;
     return false;
   }
   if (net.isIPv6(ip)) {
     const lower = ip.toLowerCase();
     if (lower === "::1" || lower === "::") return true;
-    if (lower.startsWith("fc") || lower.startsWith("fd")) return true; // ULA
-    if (lower.startsWith("fe80")) return true; // Link-local
+    if (lower.startsWith("fc") || lower.startsWith("fd")) return true;
+    if (lower.startsWith("fe80")) return true;
     return false;
   }
   return true;
@@ -69,7 +71,7 @@ export async function validateExternalUrl(rawUrl) {
     if (isPrivateIp(host)) {
       return { safe: false, reason: `Blocked private/loopback IP: ${host}` };
     }
-    return { safe: true, url: parsed.toString(), host };
+    return { safe: true, url: parsed.toString(), host, pinnedIp: host, family: net.isIP(host) };
   }
 
   try {
@@ -77,10 +79,77 @@ export async function validateExternalUrl(rawUrl) {
     if (!addrs.length || addrs.some((a) => isPrivateIp(a.address))) {
       return { safe: false, reason: `DNS resolved to blocked private/loopback IP for ${host}` };
     }
-    return { safe: true, url: parsed.toString(), host };
+    const chosen = addrs.find((a) => a.family === 4) || addrs[0];
+    return { safe: true, url: parsed.toString(), host, pinnedIp: chosen.address, family: chosen.family };
   } catch {
     return { safe: false, reason: `DNS lookup failed for ${host}` };
   }
+}
+
+function requestWithPinnedIp(targetUrl, check, options = {}) {
+  return new Promise((resolve, reject) => {
+    const parsed = new URL(targetUrl);
+    const mod = parsed.protocol === "https:" ? https : http;
+    const method = options.method || "GET";
+    const req = mod.request(
+      parsed,
+      {
+        method,
+        timeout: FETCH_TIMEOUT_MS,
+        headers: {
+          "User-Agent": "VenturePilotAI-ResearchBot/2.0",
+          Accept: "application/json, text/html;q=0.9",
+          ...(options.headers || {}),
+        },
+        // Pin DNS resolution to the pre-validated IP to prevent DNS rebinding (TOCTOU)
+        lookup: (_hostname, opts, cb) => {
+          if (opts && opts.all) {
+            return cb(null, [{ address: check.pinnedIp, family: check.family }]);
+          }
+          return cb(null, check.pinnedIp, check.family);
+        },
+      },
+      (res) => {
+        const chunks = [];
+        let totalBytes = 0;
+        res.on("data", (chunk) => {
+          totalBytes += chunk.length;
+          if (totalBytes <= MAX_HTML_BYTES) {
+            chunks.push(chunk);
+          } else {
+            res.destroy();
+          }
+        });
+        res.on("end", () => {
+          resolve({
+            status: res.statusCode || 0,
+            ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
+            headers: res.headers,
+            text: () => Promise.resolve(Buffer.concat(chunks).toString("utf8")),
+            json: () => Promise.resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))),
+          });
+        });
+        res.on("close", () => {
+          if (totalBytes > MAX_HTML_BYTES) {
+            resolve({
+              status: res.statusCode || 200,
+              ok: (res.statusCode || 200) >= 200 && (res.statusCode || 200) < 300,
+              headers: res.headers,
+              text: () => Promise.resolve(Buffer.concat(chunks).toString("utf8")),
+              json: () => Promise.resolve(JSON.parse(Buffer.concat(chunks).toString("utf8"))),
+            });
+          }
+        });
+      }
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error("Request timeout"));
+    });
+    req.on("error", reject);
+    if (options.body) req.write(options.body);
+    req.end();
+  });
 }
 
 async function fetchSafeExternal(url, options = {}, maxRedirects = 2) {
@@ -90,31 +159,14 @@ async function fetchSafeExternal(url, options = {}, maxRedirects = 2) {
     if (!check.safe) {
       throw new Error(`SSRF_BLOCKED: ${check.reason}`);
     }
-
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-    try {
-      const res = await fetch(currentUrl, {
-        ...options,
-        redirect: "manual",
-        signal: controller.signal,
-        headers: {
-          "User-Agent": "VenturePilotAI-ResearchBot/2.0 (+https://venturepilot.ai)",
-          Accept: "application/json, text/html;q=0.9",
-          ...(options.headers || {}),
-        },
-      });
-
-      if (res.status >= 300 && res.status < 400) {
-        const loc = res.headers.get("location");
-        if (!loc) return res;
-        currentUrl = new URL(loc, currentUrl).toString();
-        continue;
-      }
-      return res;
-    } finally {
-      clearTimeout(timer);
+    const res = await requestWithPinnedIp(currentUrl, check, options);
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.location;
+      if (!loc) return res;
+      currentUrl = new URL(loc, currentUrl).toString();
+      continue;
     }
+    return res;
   }
   throw new Error("Too many redirects");
 }
@@ -122,7 +174,6 @@ async function fetchSafeExternal(url, options = {}, maxRedirects = 2) {
 export async function searchWikipedia(query) {
   const q = String(query || "").trim();
   if (!q) return { tool: "wikipedia_search", query: q, results: [], error: "Empty query" };
-
   try {
     const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
       q
@@ -151,7 +202,6 @@ export async function searchWikipedia(query) {
 export async function searchDuckDuckGo(query) {
   const q = String(query || "").trim();
   if (!q) return { tool: "duckduckgo_search", query: q, results: [], error: "Empty query" };
-
   try {
     const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(
       q
@@ -160,7 +210,6 @@ export async function searchDuckDuckGo(query) {
     if (!res.ok) return { tool: "duckduckgo_search", query: q, results: [], error: `HTTP ${res.status}` };
     const json = await res.json();
     const results = [];
-
     if (json.AbstractText && json.AbstractURL) {
       results.push({
         title: json.Heading || q,
@@ -171,10 +220,8 @@ export async function searchDuckDuckGo(query) {
         publishedDate: "",
       });
     }
-
-    const related = Array.isArray(json.RelatedTopics) ? json.RelatedTopics : [];
-    for (const item of related.slice(0, 4)) {
-      if (item && item.Text && item.FirstURL) {
+    for (const item of (Array.isArray(json.RelatedTopics) ? json.RelatedTopics : []).slice(0, 4)) {
+      if (item?.Text && item?.FirstURL) {
         results.push({
           title: item.Text.split(" - ")[0].slice(0, 80),
           snippet: item.Text,
@@ -185,7 +232,6 @@ export async function searchDuckDuckGo(query) {
         });
       }
     }
-
     return { tool: "duckduckgo_search", query: q, results };
   } catch (err) {
     return { tool: "duckduckgo_search", query: q, results: [], error: err.message };
@@ -195,7 +241,6 @@ export async function searchDuckDuckGo(query) {
 export async function searchHackerNews(query) {
   const q = String(query || "").trim();
   if (!q) return { tool: "hn_algolia_search", query: q, results: [], error: "Empty query" };
-
   try {
     const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(
       q
@@ -203,11 +248,10 @@ export async function searchHackerNews(query) {
     const res = await fetchSafeExternal(url);
     if (!res.ok) return { tool: "hn_algolia_search", query: q, results: [], error: `HTTP ${res.status}` };
     const json = await res.json();
-    const hits = Array.isArray(json.hits) ? json.hits : [];
     return {
       tool: "hn_algolia_search",
       query: q,
-      results: hits
+      results: (Array.isArray(json.hits) ? json.hits : [])
         .filter((h) => h.title)
         .map((h) => {
           const itemUrl = h.url || `https://news.ycombinator.com/item?id=${h.objectID}`;
@@ -226,9 +270,6 @@ export async function searchHackerNews(query) {
   }
 }
 
-/**
- * Modular configurable search provider (Tavily / Serper / DuckDuckGo fallback).
- */
 export async function searchConfigurableProvider(query) {
   const provider = (process.env.SEARCH_PROVIDER || "auto").toLowerCase();
   const apiKey = process.env.SEARCH_API_KEY || "";
@@ -239,12 +280,7 @@ export async function searchConfigurableProvider(query) {
       const res = await fetchSafeExternal("https://api.tavily.com/search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          api_key: apiKey,
-          query,
-          max_results: maxResults,
-          include_answer: false,
-        }),
+        body: JSON.stringify({ api_key: apiKey, query, max_results: maxResults, include_answer: false }),
       });
       if (res.ok) {
         const json = await res.json();
@@ -261,8 +297,9 @@ export async function searchConfigurableProvider(query) {
           })),
         };
       }
-    } catch {
-      // Fall through to supplementary public search
+      return { tool: "tavily_search", query, results: [], error: `Tavily HTTP ${res.status}`, providerFailed: true };
+    } catch (err) {
+      return { tool: "tavily_search", query, results: [], error: err.message, providerFailed: true };
     }
   }
 
@@ -288,8 +325,9 @@ export async function searchConfigurableProvider(query) {
           })),
         };
       }
-    } catch {
-      // Fall through
+      return { tool: "serper_search", query, results: [], error: `Serper HTTP ${res.status}`, providerFailed: true };
+    } catch (err) {
+      return { tool: "serper_search", query, results: [], error: err.message, providerFailed: true };
     }
   }
 
@@ -297,8 +335,7 @@ export async function searchConfigurableProvider(query) {
 }
 
 /**
- * Extracts real title, publication date, canonical domain, and readable text excerpt
- * from an external webpage with SSRF validation, size cap, and TTL caching.
+ * Extracts readable article/main content, canonical URL, title, and publication date.
  */
 export async function extractSourceContent(url) {
   const target = String(url || "").trim();
@@ -316,6 +353,7 @@ export async function extractSourceContent(url) {
     let title = "";
     let publishedDate = "";
     let excerpt = "";
+    let canonicalUrl = target;
     let domain = "";
 
     try {
@@ -324,30 +362,36 @@ export async function extractSourceContent(url) {
       domain = "";
     }
 
-    const contentType = res.headers.get("content-type") || "";
+    const contentType = String(res.headers?.["content-type"] || "");
     if (reachable && contentType.includes("text/html")) {
-      const rawHtml = (await res.text()).slice(0, MAX_HTML_BYTES);
+      const rawHtml = await res.text();
       const titleMatch = rawHtml.match(/<title[^>]*>([^<]+)<\/title>/i);
       if (titleMatch) title = titleMatch[1].trim().slice(0, 160);
+
+      const canonMatch = rawHtml.match(/<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i);
+      if (canonMatch) canonicalUrl = canonMatch[1].trim();
 
       const dateMatch = rawHtml.match(
         /(?:article:published_time|datePublished|name=["']date["'])[^>]*content=["']([^"']+)["']/i
       );
       if (dateMatch) publishedDate = dateMatch[1].slice(0, 10);
 
-      const cleaned = rawHtml
-        .replace(/<script[\s\S]*?<\/script>/gi, " ")
-        .replace(/<style[\s\S]*?<\/style>/gi, " ")
-        .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
+      // Prefer <article> or <main> body if available, stripping boilerplate tags
+      const mainMatch = rawHtml.match(/<(?:article|main)[^>]*>([\s\S]*?)<\/(?:article|main)>/i);
+      const bodySource = mainMatch ? mainMatch[1] : rawHtml;
+
+      const cleaned = bodySource
+        .replace(/<(?:script|style|nav|header|footer|aside|noscript|svg)[\s\S]*?<\/(?:script|style|nav|header|footer|aside|noscript|svg)>/gi, " ")
         .replace(/<[^>]+>/g, " ")
         .replace(/\s+/g, " ")
         .trim();
 
-      excerpt = cleaned.slice(0, 420);
+      excerpt = cleaned.slice(0, 520);
     }
 
     const result = {
       url: target,
+      canonicalUrl,
       domain,
       reachable,
       status,
@@ -363,6 +407,7 @@ export async function extractSourceContent(url) {
   } catch (err) {
     return {
       url: target,
+      canonicalUrl: target,
       domain: "",
       reachable: false,
       status: 0,

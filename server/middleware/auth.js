@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { db, sha256 } from "../db.js";
+import { queryOne, execute, insertAndGetId, sha256 } from "../db.js";
 
 const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString("hex");
 
@@ -7,9 +7,7 @@ export function getJwtSecret() {
   const configured = process.env.JWT_SECRET_KEY || "";
   if (process.env.NODE_ENV === "production") {
     if (configured.length < 32) {
-      throw new Error(
-        "FATAL: JWT_SECRET_KEY must be set to at least 32 characters in production."
-      );
+      throw new Error("FATAL: JWT_SECRET_KEY must be at least 32 characters in production.");
     }
     return configured;
   }
@@ -74,62 +72,70 @@ export function verifyToken(token) {
   }
 }
 
-export function createUserSession(userId, email) {
+export async function createUserSession(userId, email) {
   const token = signToken({ sub: userId, email });
   const tokenHash = sha256(token);
   const now = new Date();
   const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
-  db.prepare(
+  await insertAndGetId(
     `INSERT INTO sessions (user_id, token_hash, expires_at, revoked_at, created_at)
-     VALUES (?, ?, ?, '', ?)`
-  ).run(userId, tokenHash, expiresAt, now.toISOString());
+     VALUES (?, ?, ?, '', ?)`,
+    [userId, tokenHash, expiresAt, now.toISOString()]
+  );
   return { token, expiresAt };
 }
 
-export function revokeSession(token) {
+export async function revokeSession(token) {
   if (!token) return;
-  db.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?").run(
+  await execute("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?", [
     new Date().toISOString(),
-    sha256(token)
-  );
+    sha256(token),
+  ]);
 }
 
 export function extractRequestToken(req) {
+  if (req.cookies?.vp_session) {
+    return { token: String(req.cookies.vp_session), viaCookie: true };
+  }
   const authHeader = req.headers.authorization || "";
   if (authHeader.startsWith("Bearer ")) {
     return { token: authHeader.slice(7).trim(), viaCookie: false };
   }
-  if (req.cookies?.vp_session) {
-    return { token: String(req.cookies.vp_session), viaCookie: true };
-  }
   return { token: null, viaCookie: false };
 }
 
-export function optionalAuth(req, _res, next) {
-  const { token, viaCookie } = extractRequestToken(req);
-  if (token) {
-    const payload = verifyToken(token);
-    if (payload?.sub) {
-      const session = db
-        .prepare("SELECT * FROM sessions WHERE token_hash = ? AND revoked_at = ''")
-        .get(sha256(token));
-      if (session && session.expires_at > new Date().toISOString()) {
-        const user = db
-          .prepare("SELECT id, email, name, created_at FROM users WHERE id = ?")
-          .get(payload.sub);
-        if (user) {
-          req.user = user;
-          req.authToken = token;
-          req.authViaCookie = viaCookie;
+export async function optionalAuth(req, _res, next) {
+  try {
+    const { token, viaCookie } = extractRequestToken(req);
+    if (token) {
+      const payload = verifyToken(token);
+      if (payload?.sub) {
+        const session = await queryOne(
+          "SELECT * FROM sessions WHERE token_hash = ? AND revoked_at = ''",
+          [sha256(token)]
+        );
+        if (session && new Date(session.expires_at).getTime() > Date.now()) {
+          const user = await queryOne(
+            "SELECT id, email, name, created_at FROM users WHERE id = ?",
+            [payload.sub]
+          );
+          if (user) {
+            req.user = user;
+            req.authToken = token;
+            req.authViaCookie = viaCookie;
+          }
         }
       }
     }
+    next();
+  } catch (err) {
+    next(err);
   }
-  next();
 }
 
-export function requireAuth(req, res, next) {
-  optionalAuth(req, res, () => {
+export async function requireAuth(req, res, next) {
+  await optionalAuth(req, res, (err) => {
+    if (err) return next(err);
     if (!req.user) {
       return res.status(401).json({ error: "Authentication required. Please sign in." });
     }
@@ -145,35 +151,43 @@ export function requireAuth(req, res, next) {
   });
 }
 
-export function requireProjectRead(req, res, next) {
-  const project = db.prepare("SELECT * FROM projects WHERE slug = ?").get(req.params.slug);
-  if (!project) {
-    return res.status(404).json({ error: "Project not found." });
-  }
-  if (project.is_public_demo === 1) {
+export async function requireProjectRead(req, res, next) {
+  try {
+    const project = await queryOne("SELECT * FROM projects WHERE slug = ?", [req.params.slug]);
+    if (!project) {
+      return res.status(404).json({ error: "Project not found." });
+    }
+    if (project.is_public_demo === 1) {
+      req.project = project;
+      return next();
+    }
+    if (!req.user || Number(project.user_id) !== Number(req.user.id)) {
+      return res.status(403).json({ error: "You do not have permission to access this project." });
+    }
     req.project = project;
-    return next();
+    next();
+  } catch (err) {
+    next(err);
   }
-  if (!req.user || project.user_id !== req.user.id) {
-    return res.status(403).json({ error: "You do not have permission to access this project." });
-  }
-  req.project = project;
-  next();
 }
 
-export function requireProjectOwner(req, res, next) {
-  const project = db.prepare("SELECT * FROM projects WHERE slug = ?").get(req.params.slug);
-  if (!project) {
-    return res.status(404).json({ error: "Project not found." });
+export async function requireProjectOwner(req, res, next) {
+  try {
+    const project = await queryOne("SELECT * FROM projects WHERE slug = ?", [req.params.slug]);
+    if (!project) {
+      return res.status(404).json({ error: "Project not found." });
+    }
+    if (project.is_public_demo === 1) {
+      return res.status(403).json({
+        error: "Public demonstration projects are read-only. Create your own project to edit or run research.",
+      });
+    }
+    if (!req.user || Number(project.user_id) !== Number(req.user.id)) {
+      return res.status(403).json({ error: "You do not own this startup project." });
+    }
+    req.project = project;
+    next();
+  } catch (err) {
+    next(err);
   }
-  if (project.is_public_demo === 1) {
-    return res.status(403).json({
-      error: "Public demonstration projects are read-only. Create your own project to edit or run research.",
-    });
-  }
-  if (!req.user || project.user_id !== req.user.id) {
-    return res.status(403).json({ error: "You do not own this startup project." });
-  }
-  req.project = project;
-  next();
 }
