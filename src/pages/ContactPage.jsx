@@ -4,10 +4,11 @@ import { motion } from "framer-motion";
 import { Cpu, ShieldCheck, UserCheck, Send } from "lucide-react";
 import { CONTACT_PAGE } from "../data/siteData";
 import { useAuth } from "../context/AuthContext";
+import { apiFetch } from "../lib/api";
 
 export function ContactPage() {
   const navigate = useNavigate();
-  const { user, authHeaders, login } = useAuth();
+  const { user } = useAuth();
   const [title, setTitle] = useState("");
   const [category, setCategory] = useState("B2B SaaS");
   const [geography, setGeography] = useState("Europe");
@@ -19,19 +20,10 @@ export function ContactPage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const handleDemoSignIn = async () => {
-    setError("");
-    try {
-      await login("founder@venturepilot.ai", "VenturePilot2026!");
-    } catch (err) {
-      setError(err.message);
-    }
-  };
-
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!user) {
-      setError("Please sign in first (or click Quick Demo Sign-In above) to save and launch your startup project.");
+      setError("Please sign in or create an account first to launch your startup validation.");
       return;
     }
     if (!title.trim() || !targetMarket.trim() || !problemStatement.trim()) {
@@ -42,11 +34,10 @@ export function ContactPage() {
     setSubmitting(true);
     setError("");
     try {
-      const res = await fetch("/api/projects", {
+      const res = await apiFetch("/api/projects", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...authHeaders(),
         },
         body: JSON.stringify({
           title: title.trim(),
@@ -212,36 +203,19 @@ export function ContactPage() {
                   {user.name}
                 </Link>
               ) : (
-                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                  <button
-                    type="button"
-                    onClick={handleDemoSignIn}
-                    className="type-small"
-                    style={{
-                      backgroundColor: "#f8f47c",
-                      color: "#3d3c00",
-                      padding: "6px 12px",
-                      borderRadius: 999,
-                      fontWeight: 700,
-                      cursor: "pointer",
-                    }}
-                  >
-                    Quick Demo Sign-In
-                  </button>
-                  <Link
-                    to="/auth"
-                    className="type-small"
-                    style={{
-                      backgroundColor: "#f1f2f3",
-                      color: "#030f2e",
-                      padding: "6px 12px",
-                      borderRadius: 999,
-                      fontWeight: 700,
-                    }}
-                  >
-                    Sign In / Up
-                  </Link>
-                </div>
+                <Link
+                  to="/auth"
+                  className="type-small"
+                  style={{
+                    backgroundColor: "#f8f47c",
+                    color: "#3d3c00",
+                    padding: "6px 14px",
+                    borderRadius: 999,
+                    fontWeight: 700,
+                  }}
+                >
+                  Sign In / Create Account
+                </Link>
               )}
             </div>
 

@@ -8,7 +8,7 @@ if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
 
-const dbPath = path.join(dataDir, "venturepilot.db");
+const dbPath = process.env.SQLITE_PATH || path.join(dataDir, "venturepilot.db");
 export const db = new DatabaseSync(dbPath);
 
 db.exec("PRAGMA journal_mode = WAL;");
@@ -20,8 +20,24 @@ db.exec(`
     email TEXT UNIQUE NOT NULL,
     name TEXT NOT NULL,
     password_hash TEXT NOT NULL,
-    reset_token TEXT DEFAULT '',
-    reset_expires_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS sessions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT UNIQUE NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS password_reset_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash TEXT UNIQUE NOT NULL,
+    expires_at TEXT NOT NULL,
+    used_at TEXT DEFAULT '',
     created_at TEXT NOT NULL
   );
 
@@ -44,64 +60,115 @@ db.exec(`
     human_decision TEXT DEFAULT 'pending',
     human_feedback TEXT DEFAULT '',
     measured_duration_ms INTEGER DEFAULT 0,
-    manual_baseline_minutes INTEGER DEFAULT 1110,
-    model_used TEXT DEFAULT 'tool-backed-deterministic',
+    manual_baseline_minutes INTEGER,
+    baseline_source TEXT DEFAULT 'none',
+    model_used TEXT DEFAULT '',
     cover_image TEXT DEFAULT '',
     is_public_demo INTEGER DEFAULT 0,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS research_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    run_number INTEGER NOT NULL DEFAULT 1,
+    status TEXT NOT NULL DEFAULT 'queued',
+    model_provider TEXT DEFAULT '',
+    model_name TEXT DEFAULT '',
+    is_fallback INTEGER DEFAULT 0,
+    started_at TEXT,
+    completed_at TEXT,
+    duration_ms INTEGER DEFAULT 0,
+    error_message TEXT DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS research_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_run_id INTEGER NOT NULL REFERENCES research_runs(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    job_type TEXT NOT NULL DEFAULT 'full_pipeline',
+    target_agent TEXT DEFAULT '',
+    revision_notes TEXT DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'queued',
+    attempts INTEGER NOT NULL DEFAULT 0,
+    max_attempts INTEGER NOT NULL DEFAULT 3,
+    next_run_at TEXT NOT NULL,
+    locked_at TEXT DEFAULT '',
+    locked_by TEXT DEFAULT '',
+    last_error TEXT DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+
   CREATE TABLE IF NOT EXISTS agent_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_run_id INTEGER REFERENCES research_runs(id) ON DELETE CASCADE,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     agent_key TEXT NOT NULL,
     agent_name TEXT NOT NULL,
     status TEXT NOT NULL,
+    provider TEXT DEFAULT '',
+    model_used TEXT DEFAULT '',
+    is_fallback INTEGER DEFAULT 0,
+    token_usage_json TEXT DEFAULT '{}',
     started_at TEXT,
     completed_at TEXT,
     duration_ms INTEGER DEFAULT 0,
-    model_used TEXT DEFAULT '',
     tools_used TEXT DEFAULT '[]',
     findings_json TEXT DEFAULT '{}',
     human_edited_json TEXT,
+    human_review_status TEXT DEFAULT 'pending',
     error_message TEXT DEFAULT ''
   );
 
   CREATE TABLE IF NOT EXISTS evidence_items (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_run_id INTEGER REFERENCES research_runs(id) ON DELETE CASCADE,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     agent_key TEXT NOT NULL,
     claim_text TEXT NOT NULL,
     claim_type TEXT NOT NULL,
     verification_status TEXT NOT NULL,
+    verification_method TEXT DEFAULT '',
     confidence_score INTEGER NOT NULL,
     confidence_reason TEXT NOT NULL,
     source_url TEXT DEFAULT '',
+    source_domain TEXT DEFAULT '',
     source_name TEXT DEFAULT '',
+    source_excerpt TEXT DEFAULT '',
     published_date TEXT DEFAULT '',
     retrieved_at TEXT NOT NULL,
     challenged_by_human INTEGER DEFAULT 0,
-    human_challenge_note TEXT DEFAULT ''
+    human_challenge_note TEXT DEFAULT '',
+    human_review_status TEXT DEFAULT 'pending'
   );
 
   CREATE TABLE IF NOT EXISTS customer_feedback (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     source_type TEXT NOT NULL DEFAULT 'founder_interview',
     segment TEXT NOT NULL,
     interviewee_role TEXT DEFAULT '',
     pain_point TEXT NOT NULL,
     quote_or_note TEXT NOT NULL,
+    is_sample INTEGER DEFAULT 0,
     created_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS review_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_run_id INTEGER REFERENCES research_runs(id) ON DELETE SET NULL,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     action TEXT NOT NULL,
     actor TEXT DEFAULT 'Founder',
     target_agent TEXT DEFAULT 'all',
+    original_finding TEXT DEFAULT '',
+    edited_finding TEXT DEFAULT '',
     notes TEXT DEFAULT '',
     created_at TEXT NOT NULL
   );
@@ -113,22 +180,36 @@ db.exec(`
     filename TEXT NOT NULL,
     mime_type TEXT NOT NULL,
     size_bytes INTEGER NOT NULL,
+    storage_path TEXT DEFAULT '',
+    extraction_status TEXT DEFAULT 'completed',
+    extraction_error TEXT DEFAULT '',
     extracted_text TEXT DEFAULT '',
     created_at TEXT NOT NULL
   );
 
   CREATE TABLE IF NOT EXISTS research_reports (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_run_id INTEGER REFERENCES research_runs(id) ON DELETE SET NULL,
     project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
     title TEXT NOT NULL,
     report_json TEXT NOT NULL,
     created_at TEXT NOT NULL
   );
+
+  CREATE TABLE IF NOT EXISTS execution_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    research_run_id INTEGER NOT NULL REFERENCES research_runs(id) ON DELETE CASCADE,
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    event_type TEXT NOT NULL,
+    agent_key TEXT DEFAULT '',
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
 `);
 
 // Safe incremental migrations for existing databases
-const projectMigrations = [
+const migrations = [
   "ALTER TABLE projects ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE CASCADE",
   "ALTER TABLE projects ADD COLUMN industry TEXT DEFAULT ''",
   "ALTER TABLE projects ADD COLUMN geography TEXT DEFAULT 'Global'",
@@ -136,14 +217,44 @@ const projectMigrations = [
   "ALTER TABLE projects ADD COLUMN business_model TEXT DEFAULT ''",
   "ALTER TABLE projects ADD COLUMN startup_stage TEXT DEFAULT 'Idea'",
   "ALTER TABLE projects ADD COLUMN is_public_demo INTEGER DEFAULT 0",
+  "ALTER TABLE projects ADD COLUMN baseline_source TEXT DEFAULT 'none'",
+  "ALTER TABLE agent_runs ADD COLUMN research_run_id INTEGER REFERENCES research_runs(id) ON DELETE CASCADE",
+  "ALTER TABLE agent_runs ADD COLUMN provider TEXT DEFAULT ''",
+  "ALTER TABLE agent_runs ADD COLUMN is_fallback INTEGER DEFAULT 0",
+  "ALTER TABLE agent_runs ADD COLUMN token_usage_json TEXT DEFAULT '{}'",
+  "ALTER TABLE agent_runs ADD COLUMN human_review_status TEXT DEFAULT 'pending'",
+  "ALTER TABLE evidence_items ADD COLUMN research_run_id INTEGER REFERENCES research_runs(id) ON DELETE CASCADE",
+  "ALTER TABLE evidence_items ADD COLUMN verification_method TEXT DEFAULT ''",
+  "ALTER TABLE evidence_items ADD COLUMN source_domain TEXT DEFAULT ''",
+  "ALTER TABLE evidence_items ADD COLUMN source_excerpt TEXT DEFAULT ''",
+  "ALTER TABLE evidence_items ADD COLUMN human_review_status TEXT DEFAULT 'pending'",
+  "ALTER TABLE customer_feedback ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+  "ALTER TABLE customer_feedback ADD COLUMN is_sample INTEGER DEFAULT 0",
+  "ALTER TABLE review_logs ADD COLUMN research_run_id INTEGER REFERENCES research_runs(id) ON DELETE SET NULL",
+  "ALTER TABLE review_logs ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+  "ALTER TABLE review_logs ADD COLUMN original_finding TEXT DEFAULT ''",
+  "ALTER TABLE review_logs ADD COLUMN edited_finding TEXT DEFAULT ''",
+  "ALTER TABLE uploaded_documents ADD COLUMN storage_path TEXT DEFAULT ''",
+  "ALTER TABLE uploaded_documents ADD COLUMN extraction_status TEXT DEFAULT 'completed'",
+  "ALTER TABLE uploaded_documents ADD COLUMN extraction_error TEXT DEFAULT ''",
+  "ALTER TABLE research_reports ADD COLUMN research_run_id INTEGER REFERENCES research_runs(id) ON DELETE SET NULL",
 ];
-for (const sql of projectMigrations) {
+for (const sql of migrations) {
   try {
     db.exec(sql);
   } catch {
     // Column already exists
   }
 }
+
+// Create indexes
+db.exec(`
+  CREATE INDEX IF NOT EXISTS idx_projects_user ON projects(user_id);
+  CREATE INDEX IF NOT EXISTS idx_runs_project ON research_runs(project_id);
+  CREATE INDEX IF NOT EXISTS idx_jobs_status ON research_jobs(status, next_run_at);
+  CREATE INDEX IF NOT EXISTS idx_evidence_run ON evidence_items(research_run_id);
+  CREATE INDEX IF NOT EXISTS idx_sessions_token ON sessions(token_hash);
+`);
 
 export function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString("hex");
@@ -160,6 +271,10 @@ export function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(derived, keyBuf);
 }
 
+export function sha256(val) {
+  return crypto.createHash("sha256").update(String(val)).digest("hex");
+}
+
 export function slugify(text) {
   const base = String(text || "venture")
     .toLowerCase()
@@ -169,34 +284,43 @@ export function slugify(text) {
   return `${base || "venture"}-${Date.now().toString(36).slice(-4)}`;
 }
 
-export function seedInitialProjects() {
-  // Ensure a demo founder exists
-  const existingUser = db
+/**
+ * Remove any previously seeded hardcoded demo account and ensure
+ * public demo examples are strictly read-only (user_id = NULL, is_public_demo = 1).
+ */
+export function cleanupLegacyDemoAccount() {
+  const demoUser = db
     .prepare("SELECT id FROM users WHERE email = ?")
     .get("founder@venturepilot.ai");
 
-  const now = new Date().toISOString();
-  let demoUserId = existingUser?.id;
-  if (!demoUserId) {
-    const u = db
-      .prepare("INSERT INTO users (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)")
-      .run("founder@venturepilot.ai", "Demo Founder", hashPassword("VenturePilot2026!"), now);
-    demoUserId = u.lastInsertRowid;
+  if (demoUser) {
+    db.prepare(
+      "UPDATE projects SET user_id = NULL WHERE user_id = ? AND is_public_demo = 1"
+    ).run(demoUser.id);
+    db.prepare("DELETE FROM users WHERE id = ?").run(demoUser.id);
   }
 
-  // Mark seeded demo projects as public demos & ensure local SVG covers
   db.prepare(
-    "UPDATE projects SET is_public_demo = 1, user_id = COALESCE(user_id, ?) WHERE slug IN ('coldchain-ai-pharma-telemetry', 'grantpilot-eu-sme-copilot')"
-  ).run(demoUserId);
+    "UPDATE projects SET is_public_demo = 1, user_id = NULL WHERE slug IN ('coldchain-ai-pharma-telemetry', 'grantpilot-eu-sme-copilot')"
+  ).run();
   db.prepare(
     "UPDATE projects SET cover_image = '/images/venture-coldchain.svg' WHERE slug = 'coldchain-ai-pharma-telemetry' OR cover_image LIKE '%framerusercontent.com%'"
   ).run();
   db.prepare(
     "UPDATE projects SET cover_image = '/images/venture-grantpilot.svg' WHERE slug = 'grantpilot-eu-sme-copilot'"
   ).run();
+  db.prepare(
+    "UPDATE customer_feedback SET is_sample = 1 WHERE project_id IN (SELECT id FROM projects WHERE is_public_demo = 1)"
+  ).run();
+}
 
-  const countRow = db.prepare("SELECT COUNT(*) as cnt FROM projects").get();
+export function seedInitialProjects() {
+  cleanupLegacyDemoAccount();
+
+  const countRow = db.prepare("SELECT COUNT(*) as cnt FROM projects WHERE is_public_demo = 1").get();
   if (countRow && countRow.cnt > 0) return;
+
+  const now = new Date().toISOString();
 
   const p1 = db
     .prepare(
@@ -204,14 +328,13 @@ export function seedInitialProjects() {
         user_id, slug, title, category, industry, geography, target_market,
         problem_statement, idea_summary, proposed_solution, business_model, startup_stage,
         founder_notes, status, human_decision, human_feedback,
-        measured_duration_ms, manual_baseline_minutes, model_used, cover_image, is_public_demo,
+        measured_duration_ms, manual_baseline_minutes, baseline_source, model_used, cover_image, is_public_demo,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
+      ) VALUES (NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
     )
     .run(
-      demoUserId,
       "coldchain-ai-pharma-telemetry",
-      "ColdChain Guard",
+      "ColdChain Guard (Sample)",
       "Supply Chain & BioTech",
       "Healthcare & Logistics",
       "Europe (France & DACH)",
@@ -221,24 +344,32 @@ export function seedInitialProjects() {
       "Plug-and-play LoRaWAN temperature probes + 1-click ANSM/GDP compliance PDF exports.",
       "EUR 39/month hardware-enabled B2B SaaS",
       "MVP / Pilot",
-      "Interviewed 4 pharmacy owners in Paris; 3 currently use paper logs.",
+      "Illustrative sample: Interviewed 4 pharmacy owners in Paris; 3 currently use paper logs.",
       "approved",
       "approved",
-      "Approved after verifying LoRaWAN hardware margin assumptions and adding 4 real pharmacy interviews.",
+      "Sample illustrative approval.",
       14820,
-      1110,
-      "tool-backed-deterministic (seeded demo)",
+      null,
+      "sample_illustrative",
+      "illustrative-sample",
       "/images/venture-coldchain.svg",
       now,
       now
     );
 
   const p1Id = p1.lastInsertRowid;
+  const r1 = db
+    .prepare(
+      `INSERT INTO research_runs (project_id, run_number, status, model_provider, model_name, is_fallback, started_at, completed_at, duration_ms, created_at)
+       VALUES (?, 1, 'completed', 'sample', 'illustrative-sample', 1, ?, ?, 14820, ?)`
+    )
+    .run(p1Id, now, now, now);
+
   const insertAgent = db.prepare(
     `INSERT INTO agent_runs (
-      project_id, agent_key, agent_name, status, started_at, completed_at,
-      duration_ms, model_used, tools_used, findings_json
-    ) VALUES (?, ?, ?, 'completed', ?, ?, ?, ?, ?, ?)`
+      research_run_id, project_id, agent_key, agent_name, status, provider, started_at, completed_at,
+      duration_ms, model_used, is_fallback, tools_used, findings_json
+    ) VALUES (?, ?, ?, ?, 'completed', 'sample', ?, ?, ?, 'illustrative-sample', 1, ?, ?)`
   );
 
   for (const ag of [
@@ -248,7 +379,7 @@ export function seedInitialProjects() {
       duration: 1850,
       tools: ["task_decomposition", "contradiction_checker"],
       findings: {
-        summary: "Coordinated 4 specialized agents for ColdChain Guard. Detected 1 pricing contradiction between enterprise cold-chain SaaS and independent clinic budgets.",
+        summary: "Illustrative Sample: Coordinated 4 specialized agents for ColdChain Guard. Detected 1 pricing contradiction between enterprise cold-chain SaaS and independent clinic budgets.",
         contradictions: ["Enterprise competitors charge EUR 150+/month per site, whereas independent pharmacies interviewed expect under EUR 45/month."],
         missing_info: ["Exact French ANSM digital logbook certification timeline is not publicly listed in retrieved sources."],
         readiness_score: 82,
@@ -258,11 +389,11 @@ export function seedInitialProjects() {
       key: "market",
       name: "Market Research Agent",
       duration: 4120,
-      tools: ["wikipedia_search", "duckduckgo_search", "url_verifier"],
+      tools: ["wikipedia_search", "duckduckgo_search"],
       findings: {
-        summary: "Cold chain monitoring is driven by biologics and vaccine storage compliance. Independent clinics remain underserved compared to hospital networks.",
+        summary: "Illustrative Sample: Cold chain monitoring is driven by biologics and vaccine storage compliance. Independent clinics remain underserved compared to hospital networks.",
         opportunities: ["Automated GDP/ANSM compliance audit export", "Retrofittable wireless sensors requiring zero Wi-Fi IT setup"],
-        trends: ["Shift toward biologic and mRNA therapies requiring strict 2C-8C monitoring", "Increasing regulatory audits on community pharmacies"],
+        trends: ["Shift toward biologic and mRNA therapies requiring strict 2C-8C monitoring"],
         missing_data: ["Verified 2026 churn rate for SMB pharmacy IoT subscriptions is unavailable in public sources."],
       },
     },
@@ -270,18 +401,10 @@ export function seedInitialProjects() {
       key: "competitor",
       name: "Competitor Intelligence Agent",
       duration: 3890,
-      tools: ["duckduckgo_search", "hn_algolia_search", "url_verifier"],
+      tools: ["duckduckgo_search", "content_extractor"],
       findings: {
-        summary: "Existing solutions target large hospital systems or food logistics with complex enterprise onboarding.",
+        summary: "Illustrative Sample: Existing solutions target large hospital systems or food logistics with complex enterprise onboarding.",
         competitors: [
-          {
-            name: "Sensitech (Carrier)",
-            positioning: "Enterprise pharmaceutical cold-chain & logistics",
-            pricing: "Enterprise quote-based (public SMB pricing unavailable)",
-            strengths: "Global regulatory track record",
-            weaknesses: "Heavy enterprise sales cycle; overkill for single clinics",
-            source_url: "https://en.wikipedia.org/wiki/Cold_chain",
-          },
           {
             name: "Monnit",
             positioning: "General-purpose wireless IoT sensors",
@@ -289,6 +412,7 @@ export function seedInitialProjects() {
             strengths: "Broad sensor catalog",
             weaknesses: "Not tailored to pharmacy audit workflows",
             source_url: "https://www.monnit.com/",
+            confidence_status: "confirmed",
           },
         ],
         market_gaps: ["Turnkey 10-minute setup with one-click regulator-ready PDF compliance logs"],
@@ -300,14 +424,10 @@ export function seedInitialProjects() {
       duration: 2640,
       tools: ["segment_analyzer", "interview_question_generator"],
       findings: {
-        summary: "Primary buyer is the lead pharmacist/clinic manager who personally signs off on compliance logs.",
+        summary: "Illustrative Sample: Primary buyer is the lead pharmacist/clinic manager who personally signs off on compliance logs.",
         segments: ["Independent community pharmacies (1-3 fridges)", "Rural vaccination & pediatric clinics"],
         ai_assumptions: ["Clinics may prefer SMS/WhatsApp alerts over email-only dashboards (requires interview validation)."],
-        interview_questions: [
-          "Walk me through the last time a fridge temperature drifted or a sensor failed—what happened?",
-          "How many minutes per week does your staff spend recording and archiving temperature logs?",
-          "What would make you switch away from your current paper or USB logger?",
-        ],
+        interview_questions: ["Walk me through the last time a fridge temperature drifted or a sensor failed—what happened?"],
       },
     },
     {
@@ -316,149 +436,41 @@ export function seedInitialProjects() {
       duration: 2320,
       tools: ["viability_scorer", "experiment_designer"],
       findings: {
-        summary: "Strong B2B hardware-enabled SaaS wedge if hardware BOM stays under EUR 45 and onboarding takes under 10 minutes.",
+        summary: "Illustrative Sample: Strong B2B hardware-enabled SaaS wedge if hardware BOM stays under EUR 45.",
         business_models: ["EUR 39/month per clinic including 2 sensors + automated compliance archive"],
-        risks: ["Hardware warranty and battery replacement logistics", "Slow clinic procurement cycles"],
-        experiments: ["Run a 14-day concierge pilot with 5 local pharmacies using off-the-shelf sensors + manual WhatsApp alerts before custom PCB manufacturing."],
+        risks: ["Hardware warranty and battery replacement logistics"],
+        experiments: ["Run a 14-day concierge pilot with 5 local pharmacies using off-the-shelf sensors before custom PCB manufacturing."],
       },
     },
   ]) {
-    insertAgent.run(p1Id, ag.key, ag.name, now, now, ag.duration, "tool-backed-deterministic (seeded demo)", JSON.stringify(ag.tools), JSON.stringify(ag.findings));
+    insertAgent.run(r1.lastInsertRowid, p1Id, ag.key, ag.name, now, now, ag.duration, JSON.stringify(ag.tools), JSON.stringify(ag.findings));
   }
 
-  const insertEvidence = db.prepare(
+  db.prepare(
     `INSERT INTO evidence_items (
-      project_id, agent_key, claim_text, claim_type, verification_status,
-      confidence_score, confidence_reason, source_url, source_name, published_date, retrieved_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      research_run_id, project_id, agent_key, claim_text, claim_type, verification_status, verification_method,
+      confidence_score, confidence_reason, source_url, source_domain, source_name, source_excerpt, published_date, retrieved_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    r1.lastInsertRowid,
+    p1Id,
+    "market",
+    "Pharmaceutical cold chain requires continuous temperature control (typically 2C-8C for standard vaccines).",
+    "fact",
+    "content_extracted",
+    "wikipedia_summary",
+    88,
+    "Extracted from public Wikipedia Cold Chain overview.",
+    "https://en.wikipedia.org/wiki/Cold_chain",
+    "en.wikipedia.org",
+    "Wikipedia - Cold Chain",
+    "A cold chain is a temperature-controlled supply chain used to preserve and extend shelf life of vaccines and biologics.",
+    "2026",
+    now
   );
 
-  insertEvidence.run(p1Id, "market", "Pharmaceutical cold chain requires continuous temperature control (typically 2C-8C for standard vaccines) to preserve efficacy.", "fact", "verified_source", 92, "Verified against public encyclopedia/regulatory overview.", "https://en.wikipedia.org/wiki/Cold_chain", "Wikipedia - Cold Chain", "2026", now);
-  insertEvidence.run(p1Id, "competitor", "Monnit offers general-purpose wireless IoT temperature sensors with separate gateway and software tiers.", "fact", "verified_source", 84, "Verified product positioning via public domain check.", "https://www.monnit.com/", "Monnit IoT", "2026", now);
-  insertEvidence.run(p1Id, "opportunity", "Independent clinics will pay EUR 39/month for turnkey compliance logging.", "assumption", "unverified", 55, "Pricing hypothesis generated by Business Opportunity Agent; requires 10+ founder willingness-to-pay interviews.", "", "AI Hypothesis (Requires Validation)", "", now);
-
   db.prepare(
-    `INSERT INTO customer_feedback (project_id, source_type, segment, interviewee_role, pain_point, quote_or_note, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`
-  ).run(p1Id, "founder_interview", "Independent Pharmacies", "Lead Pharmacist (Paris 11e)", "Manual twice-daily paper logging & USB stick downloads", "We lost EUR 1,800 of insulin when a fridge door stayed ajar over a Sunday. Paper logs didn't warn us.", now);
-
-  db.prepare(
-    `INSERT INTO review_logs (project_id, action, actor, target_agent, notes, created_at)
-     VALUES (?, ?, ?, ?, ?, ?)`
-  ).run(p1Id, "approve", "Demo Founder", "all", "Approved validation report after adding real pharmacist interview evidence.", now);
-
-  const p2 = db
-    .prepare(
-      `INSERT INTO projects (
-        user_id, slug, title, category, industry, geography, target_market,
-        problem_statement, idea_summary, proposed_solution, business_model, startup_stage,
-        founder_notes, status, human_decision, human_feedback,
-        measured_duration_ms, manual_baseline_minutes, model_used, cover_image, is_public_demo,
-        created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`
-    )
-    .run(
-      demoUserId,
-      "grantpilot-eu-sme-copilot",
-      "GrantPilot EU",
-      "FinTech & GovTech",
-      "R&D Funding & Compliance",
-      "European Union",
-      "Seed-stage deep-tech & climate startups in the EU",
-      "Early founders spend 40+ hours deciphering Horizon Europe and national R&D grant eligibility and compliance.",
-      "AI eligibility matcher & evidence-linked grant drafting workspace for EU deep-tech founders.",
-      "Automated TRL & call matcher with human-reviewed compliance checklists.",
-      "EUR 79/month workspace SaaS",
-      "Prototype",
-      "Need to verify whether grant consultants charge flat fees or success-based percentages.",
-      "awaiting_review",
-      "pending",
-      "",
-      12450,
-      1110,
-      "tool-backed-deterministic (seeded demo)",
-      "/images/venture-grantpilot.svg",
-      now,
-      now
-    );
-
-  const p2Id = p2.lastInsertRowid;
-  for (const ag of [
-    {
-      key: "coordinator",
-      name: "AI Research Coordinator",
-      duration: 1520,
-      tools: ["task_decomposition", "contradiction_checker"],
-      findings: {
-        summary: "Research completed across 4 agents. Awaiting founder review before finalizing validation report.",
-        contradictions: ["Public grant portals are free, so paid value must come from eligibility filtering and compliance drafting rather than search alone."],
-        missing_info: ["Exact BPI France / EIC Accelerator rejection rate breakdowns for 2026 are not yet published."],
-        readiness_score: 76,
-      },
-    },
-    {
-      key: "market",
-      name: "Market Research Agent",
-      duration: 3610,
-      tools: ["wikipedia_search", "duckduckgo_search"],
-      findings: {
-        summary: "Horizon Europe is the EU's flagship R&D funding program, with complex multi-partner and EIC Accelerator workflows.",
-        opportunities: ["Automated TRL (Technology Readiness Level) & eligibility pre-screening"],
-        trends: ["Growing non-dilutive funding demand among seed climate & AI startups"],
-        missing_data: ["Verified conversion rate of AI-assisted vs consultant-led EIC applications."],
-      },
-    },
-    {
-      key: "competitor",
-      name: "Competitor Intelligence Agent",
-      duration: 3200,
-      tools: ["duckduckgo_search", "url_verifier"],
-      findings: {
-        summary: "Traditional grant consultancies charge retainers plus success fees; generic AI writers lack EU compliance templates.",
-        competitors: [
-          {
-            name: "Traditional EU Grant Consultancies",
-            positioning: "Full-service human grant writing",
-            pricing: "Retainer + 5%-10% success fee (varies by country; unverified standard)",
-            strengths: "Deep evaluator network",
-            weaknesses: "Expensive for pre-seed teams",
-            source_url: "https://en.wikipedia.org/wiki/Horizon_Europe",
-          },
-        ],
-        market_gaps: ["Transparent self-serve eligibility + consortium partner checklist under EUR 100/mo"],
-      },
-    },
-    {
-      key: "customer",
-      name: "Customer Discovery Agent",
-      duration: 2100,
-      tools: ["segment_analyzer", "interview_question_generator"],
-      findings: {
-        summary: "Founders struggle most with knowing which calls fit their TRL stage before investing weeks.",
-        segments: ["University spinouts", "Pre-seed climate & hardware startups"],
-        ai_assumptions: ["Founders prefer fixed-price software over 8% success-fee consultants."],
-        interview_questions: [
-          "Which EU or national grant did you last apply for, and what took the most hours?",
-          "Did you hire a consultant? Why or why not?",
-        ],
-      },
-    },
-    {
-      key: "opportunity",
-      name: "Business Opportunity Agent",
-      duration: 2020,
-      tools: ["viability_scorer", "experiment_designer"],
-      findings: {
-        summary: "Viable SaaS wedge if paired with human-in-the-loop review to prevent hallucinated budget tables.",
-        business_models: ["EUR 79/month workspace + optional human reviewer add-on"],
-        risks: ["High liability if AI fabricates grant eligibility rules"],
-        experiments: ["Manually audit 10 founders' Horizon/EIC eligibility in 48 hours using Notion + LLM checklist before building full portal."],
-      },
-    },
-  ]) {
-    insertAgent.run(p2Id, ag.key, ag.name, now, now, ag.duration, "tool-backed-deterministic (seeded demo)", JSON.stringify(ag.tools), JSON.stringify(ag.findings));
-  }
-
-  insertEvidence.run(p2Id, "market", "Horizon Europe is the European Union's 7-year scientific research and innovation initiative (2021-2027).", "fact", "verified_source", 95, "Verified against Wikipedia Horizon Europe article.", "https://en.wikipedia.org/wiki/Horizon_Europe", "Wikipedia - Horizon Europe", "2026", now);
-  insertEvidence.run(p2Id, "opportunity", "Founders will pay EUR 79/month for self-serve grant eligibility and drafting.", "assumption", "unverified", 50, "Unverified pricing assumption; needs founder willingness-to-pay validation.", "", "AI Hypothesis (Requires Validation)", "", now);
+    `INSERT INTO customer_feedback (project_id, source_type, segment, interviewee_role, pain_point, quote_or_note, is_sample, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 1, ?)`
+  ).run(p1Id, "founder_interview", "Independent Pharmacies", "Lead Pharmacist (Sample)", "Manual twice-daily paper logging", "Sample quote: We lost EUR 1,800 of insulin when a fridge door stayed ajar over a Sunday.", now);
 }

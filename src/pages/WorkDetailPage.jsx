@@ -14,10 +14,12 @@ import {
   Lock,
   Download,
   RefreshCw,
+  Upload,
 } from "lucide-react";
 import { RollingButton } from "../components/RollingButton";
 import { CtaBanner } from "../components/CtaBanner";
 import { useAuth } from "../context/AuthContext";
+import { apiFetch, apiUrl } from "../lib/api";
 
 const AGENT_COLORS = {
   coordinator: { bg: "#e5a0fa", text: "#26132b" },
@@ -38,8 +40,10 @@ const TABS = [
 
 export function WorkDetailPage() {
   const { slug } = useParams();
-  const { authHeaders, token } = useAuth();
+  const { user } = useAuth();
   const [data, setData] = useState(null);
+  const [liveEvents, setLiveEvents] = useState([]);
+  const [uploadingDoc, setUploadingDoc] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [activeTab, setActiveTab] = useState("agents");
@@ -67,7 +71,7 @@ export function WorkDetailPage() {
 
   const fetchWorkspace = useCallback(async () => {
     try {
-      const res = await fetch(`/api/projects/${slug}`, { headers: authHeaders() });
+      const res = await apiFetch(`/api/projects/${slug}`);
       if (!res.ok) throw new Error("Startup validation project not found.");
       const json = await res.json();
       setData(json);
@@ -76,26 +80,43 @@ export function WorkDetailPage() {
       setError(err.message || "Failed to load workspace.");
       setLoading(false);
     }
-  }, [slug, token]);
+  }, [slug, user]);
 
   useEffect(() => {
     fetchWorkspace();
   }, [fetchWorkspace]);
 
-  // Poll while agents are running
+  // Real-time SSE progress stream while job is queued or researching
   useEffect(() => {
     const status = data?.project?.status;
-    if (status === "queued" || status === "researching") {
-      const timer = setInterval(fetchWorkspace, 2000);
-      return () => clearInterval(timer);
-    }
-  }, [data?.project?.status, fetchWorkspace]);
+    if (status !== "queued" && status !== "researching") return;
+
+    const es = new EventSource(apiUrl(`/api/projects/${slug}/events`), {
+      withCredentials: true,
+    });
+    es.onmessage = (ev) => {
+      try {
+        const parsed = JSON.parse(ev.data);
+        setLiveEvents((prev) => [...prev.slice(-15), parsed]);
+        fetchWorkspace();
+      } catch {
+        // Ignore malformed event
+      }
+    };
+    es.addEventListener("done", () => {
+      fetchWorkspace();
+      es.close();
+    });
+    const fallbackPoll = setInterval(fetchWorkspace, 2500);
+    return () => {
+      es.close();
+      clearInterval(fallbackPoll);
+    };
+  }, [data?.project?.status, slug, fetchWorkspace]);
 
   const handleDownloadPdf = async () => {
     try {
-      const res = await fetch(`/api/projects/${slug}/report/download`, {
-        headers: authHeaders(),
-      });
+      const res = await apiFetch(`/api/projects/${slug}/report/download`);
       if (!res.ok) {
         const d = await res.json().catch(() => ({}));
         throw new Error(d.error || "Unable to download PDF.");
@@ -115,16 +136,36 @@ export function WorkDetailPage() {
   };
 
   const handleRetryResearch = async () => {
-    const res = await fetch(`/api/research/${slug}/retry`, {
-      method: "POST",
-      headers: authHeaders(),
-    });
+    const res = await apiFetch(`/api/research/${slug}/retry`, { method: "POST" });
     if (res.ok) {
-      setActionMsg("Multi-agent research pipeline restarted.");
+      setActionMsg("New research run queued in background worker.");
       await fetchWorkspace();
     } else {
       const d = await res.json().catch(() => ({}));
       setActionMsg(d.error || "Sign in to retry research.");
+    }
+  };
+
+  const handleUploadDocument = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingDoc(true);
+    try {
+      const form = new FormData();
+      form.append("document", file);
+      const res = await apiFetch(`/api/projects/${slug}/documents`, {
+        method: "POST",
+        body: form,
+      });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || "Document upload failed.");
+      setActionMsg(`Uploaded "${d.document.filename}" (${d.document.extraction_status}). Re-run agents to include it in research.`);
+      await fetchWorkspace();
+    } catch (err) {
+      setActionMsg(err.message);
+    } finally {
+      setUploadingDoc(false);
+      e.target.value = "";
     }
   };
 
@@ -133,9 +174,9 @@ export function WorkDetailPage() {
     if (!fbSegment.trim() || !fbPain.trim() || !fbQuote.trim()) return;
     setFbSubmitting(true);
     try {
-      const res = await fetch(`/api/projects/${slug}/feedback`, {
+      const res = await apiFetch(`/api/projects/${slug}/feedback`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           source_type: "founder_interview",
           segment: fbSegment,
@@ -159,9 +200,9 @@ export function WorkDetailPage() {
 
   const handleSaveEdit = async (agentKey) => {
     if (!editDraft.trim()) return;
-    const res = await fetch(`/api/projects/${slug}/findings`, {
+    const res = await apiFetch(`/api/projects/${slug}/findings`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ agentKey, editedSummary: editDraft }),
     });
     if (res.ok) {
@@ -172,9 +213,9 @@ export function WorkDetailPage() {
   };
 
   const handleChallenge = async (evidenceId) => {
-    const res = await fetch(`/api/projects/${slug}/evidence/${evidenceId}/challenge`, {
+    const res = await apiFetch(`/api/projects/${slug}/evidence/${evidenceId}/challenge`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...authHeaders() },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ note: challengeNote || "Challenged by founder." }),
     });
     if (res.ok) {
@@ -188,9 +229,9 @@ export function WorkDetailPage() {
   const handleReviewDecision = async (decision) => {
     setReviewSubmitting(true);
     try {
-      const res = await fetch(`/api/projects/${slug}/review`, {
+      const res = await apiFetch(`/api/projects/${slug}/review`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders() },
+        headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           decision,
           feedback: reviewFeedback,
@@ -237,7 +278,7 @@ export function WorkDetailPage() {
     );
   }
 
-  const { project, agentRuns, evidence, customerFeedback, reviewLogs } = data;
+  const { project, latestRun, agentRuns, evidence, customerFeedback, reviewLogs, documents = [] } = data;
   const byKey = Object.fromEntries(agentRuns.map((r) => [r.agent_key, r]));
   const coord = byKey.coordinator?.human_edited || byKey.coordinator?.findings || {};
   const market = byKey.market?.human_edited || byKey.market?.findings || {};
@@ -245,9 +286,9 @@ export function WorkDetailPage() {
   const cust = byKey.customer?.human_edited || byKey.customer?.findings || {};
   const opp = byKey.opportunity?.human_edited || byKey.opportunity?.findings || {};
 
-  const measuredSec = ((project.measured_duration_ms || 0) / 1000).toFixed(1);
-  const manualHours = ((project.manual_baseline_minutes || 1110) / 60).toFixed(1);
+  const measuredSec = ((latestRun?.duration_ms ?? project.measured_duration_ms ?? 0) / 1000).toFixed(1);
   const isApproved = project.human_decision === "approved";
+  const isReadOnlyDemo = project.is_public_demo === 1;
 
   return (
     <div style={{ backgroundColor: "#ffffff", paddingTop: 148 }}>
@@ -282,26 +323,65 @@ export function WorkDetailPage() {
                   fontFamily: "var(--font-mono)",
                 }}
               >
-                Measured: {measuredSec}s vs Est. Manual: {manualHours}h
+                Measured: {measuredSec}s{project.manual_baseline_minutes ? ` · Baseline: ${(project.manual_baseline_minutes / 60).toFixed(1)}h` : ""}
               </span>
-              <button
-                type="button"
-                onClick={handleRetryResearch}
-                className="type-small"
-                style={{
-                  backgroundColor: "#f1f2f3",
-                  color: "#030f2e",
-                  padding: "8px 14px",
-                  borderRadius: 999,
-                  fontWeight: 700,
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: 6,
-                }}
-              >
-                <RefreshCw size={14} /> Re-run Agents
-              </button>
+              {isReadOnlyDemo ? (
+                <span
+                  className="type-small"
+                  style={{
+                    backgroundColor: "#e5a0fa",
+                    color: "#26132b",
+                    padding: "8px 14px",
+                    borderRadius: 999,
+                    fontWeight: 700,
+                  }}
+                >
+                  ILLUSTRATIVE SAMPLE (READ-ONLY)
+                </span>
+              ) : (
+                <>
+                  <label
+                    className="type-small"
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      padding: "8px 14px",
+                      borderRadius: 999,
+                      fontWeight: 700,
+                      cursor: uploadingDoc ? "wait" : "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <Upload size={14} /> {uploadingDoc ? "Uploading..." : "Upload Doc"}
+                    <input
+                      type="file"
+                      accept=".txt,.md,.csv,.json,.pdf"
+                      onChange={handleUploadDocument}
+                      style={{ display: "none" }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleRetryResearch}
+                    className="type-small"
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      padding: "8px 14px",
+                      borderRadius: 999,
+                      fontWeight: 700,
+                      cursor: "pointer",
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: 6,
+                    }}
+                  >
+                    <RefreshCw size={14} /> Re-run Agents
+                  </button>
+                </>
+              )}
               {isApproved && (
                 <button
                   type="button"
@@ -388,6 +468,77 @@ export function WorkDetailPage() {
           {/* TAB 1: MULTI-AGENT EXECUTION STATUS */}
           {activeTab === "agents" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
+              {latestRun?.status === "failed" && (
+                <div
+                  className="type-small"
+                  style={{
+                    backgroundColor: "#ff7373",
+                    color: "#331313",
+                    borderRadius: 20,
+                    padding: 20,
+                    fontWeight: 600,
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    flexWrap: "wrap",
+                    gap: 12,
+                  }}
+                >
+                  <div>
+                    <strong>Research Run #{latestRun.run_number} Failed:</strong>{" "}
+                    {(() => {
+                      const raw = latestRun.error_message || "";
+                      try {
+                        const parsed = JSON.parse(raw);
+                        return parsed?.error?.message || raw;
+                      } catch {
+                        return raw || "One or more AI agents failed. Please retry.";
+                      }
+                    })()}
+                  </div>
+                  {!isReadOnlyDemo && (
+                    <button
+                      type="button"
+                      onClick={handleRetryResearch}
+                      className="type-small"
+                      style={{
+                        backgroundColor: "#030f2e",
+                        color: "#ffffff",
+                        padding: "8px 16px",
+                        borderRadius: 999,
+                        fontWeight: 700,
+                        cursor: "pointer",
+                      }}
+                    >
+                      Retry Research
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {liveEvents.length > 0 && (project.status === "queued" || project.status === "researching") && (
+                <div style={{ backgroundColor: "#f1f2f3", borderRadius: 18, padding: 18 }}>
+                  <div className="type-small" style={{ fontWeight: 700, marginBottom: 6, color: "#030f2e" }}>
+                    LIVE EXECUTION STREAM
+                  </div>
+                  {liveEvents.slice(-5).map((ev, i) => (
+                    <div key={i} className="type-small" style={{ color: "#596078", fontFamily: "var(--font-mono)" }}>
+                      [{ev.agent_key || "system"}] {ev.message}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {documents.length > 0 && (
+                <div style={{ backgroundColor: "#f1f2f3", borderRadius: 18, padding: 18, display: "flex", flexWrap: "wrap", gap: 8, alignItems: "center" }}>
+                  <span className="type-small" style={{ fontWeight: 700, color: "#030f2e" }}>Supporting Docs:</span>
+                  {documents.map((doc) => (
+                    <span key={doc.id} className="type-small" style={{ backgroundColor: "#ffffff", padding: "4px 12px", borderRadius: 999 }}>
+                      {doc.filename} ({doc.extraction_status})
+                    </span>
+                  ))}
+                </div>
+              )}
               {/* Coordinator Summary Card */}
               <div
                 style={{

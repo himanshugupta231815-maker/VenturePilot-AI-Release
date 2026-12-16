@@ -1,142 +1,75 @@
-# VenturePilot AI — Multi-Agent Startup Validation Platform
+# VenturePilot AI — Full-Stack AI Startup Validation Platform
 
-Built for the **HETIC 2026 AI Agents for Founders Hackathon**, **VenturePilot AI** transforms startup idea validation from guesswork and generic chatbot essays into an evidence-backed, human-gated multi-agent research workflow.
+Built for the **HETIC 2026 AI Agents for Founders Hackathon**, **VenturePilot AI** is an evidence-backed, human-gated multi-agent startup research and validation platform.
 
-## 1. Problem Statement & Solution
-
-### The Problem
-Early-stage founders spend **15–20+ hours** manually researching markets, mapping competitors, drafting interview scripts, and synthesizing risks—or they ask a generic AI chatbot that invents market statistics, fabricates competitors, and blurs AI guesses with verified facts.
-
-### Our Solution
-VenturePilot AI dispatches **5 coordinated AI agents** backed by live public research tools, stores every claim with source URLs and confidence explanations in SQLite, separates real founder-logged interviews from AI assumptions, and **locks the final validation report behind a mandatory Human-in-the-Loop (HITL) approval gate**.
-
----
-
-## 2. System Architecture
+## Architecture Overview
 
 ```mermaid
 flowchart LR
-    U[Founder Browser\nReact 19 + Framer Motion + Lenis] -->|/api/*| API[Express API Server\nserver/index.js]
-    API --> DB[(SQLite Persistence\nnode:sqlite)]
-    API --> COORD[AI Research Coordinator]
+    UI[React 19 + Vite 8 + Framer Motion\nHttpOnly Cookie + CSRF] -->|/api/*| API[Express 5 API\nRate Limiting + Ownership Auth]
+    API --> DB[(SQLite Dev / PostgreSQL Prod\nserver/database/migrations.sql)]
+    API -->|Enqueue Job| Q[Persistent Job Queue\nresearch_jobs]
+    W[Background Worker\nserver/worker.js] --> Q
+    W --> COORD[AI Research Coordinator]
     COORD --> M[Market Research Agent]
     COORD --> C[Competitor Intelligence Agent]
     COORD --> D[Customer Discovery Agent]
     COORD --> B[Business Opportunity Agent]
-    M & C --> TOOLS[Live Research Tools\nWikipedia, DuckDuckGo, HN Algolia, URL Verifier]
-    M & C & D & B --> LLM[Free-Tier / Open-Weight LLM\nGemini Free / Groq / OpenRouter :free / Ollama\n+ Deterministic Fallback]
-    API --> HITL[Human-in-the-Loop Review Center\nEdit, Challenge, Revise, Approve/Reject]
+    M & C --> TOOLS[SSRF-Safe Research Engine\nTavily/Serper + Wikipedia + DDG + HN + Content Extractor]
+    M & C & D & B --> LLM[Strict Free-Tier LLM Client\nGemini Free / Groq / OpenRouter / Ollama]
+    API --> SSE[SSE Progress Stream\n/api/projects/:slug/events]
+    API --> PDF[PDFKit Report Generator\nHuman-Approval Gated]
 ```
 
-## 3. Multi-Agent Workflow
+## Key Capabilities Implemented
 
-```mermaid
-sequenceDiagram
-    participant F as Founder
-    participant C as AI Research Coordinator
-    participant S as Specialized Agents (4)
-    participant T as Live Web & URL Tools
-    participant DB as SQLite DB
+1. **Authentication & Access Control (`server/middleware/auth.js`, `server/routes/auth.js`)**:
+   - Scrypt password hashing (`crypto.scryptSync`) + `sessions` table with HttpOnly cookies (`vp_session`), CSRF protection (`vp_csrf` + `X-CSRF-Token`), session revocation on logout, and rate limiting.
+   - No hardcoded demo founder account. Public sample projects (`is_public_demo = 1`) are strictly read-only (`403` on any mutation).
+   - Private projects enforce strict `user_id` ownership across all read/write/download endpoints.
+   - Password reset uses hashed, single-use, 30-minute expiring tokens delivered via configurable SMTP (`nodemailer`).
+2. **Strict AI Model Integration (`server/agents/llmClient.js`)**:
+   - Server-side Google Gemini Free Tier (`AI_PROVIDER=gemini`, `GEMINI_API_KEY`, `GEMINI_MODEL=gemini-3.5-flash-lite`), plus Groq, OpenRouter `:free`, and Ollama.
+   - Strict schema validation per agent with 1 automatic correction retry.
+   - `ALLOW_DETERMINISTIC_FALLBACK=false` in production: missing/invalid API keys fail honestly instead of pretending AI ran.
+3. **SSRF-Safe Research & Evidence Engine (`server/tools/researchTools.js`)**:
+   - Modular search (`SEARCH_PROVIDER` / `SEARCH_API_KEY` for Tavily/Serper, plus Wikipedia, DuckDuckGo, HN Algolia).
+   - DNS + IP SSRF validation blocking `localhost`, private CIDRs, cloud metadata (`169.254.169.254`), non-HTTP schemes, and unsafe redirects.
+   - Webpage content extraction with 250KB cap, 5.5s timeout, TTL cache, and distinct verification states (`retrieved`, `source_reachable`, `content_extracted`, `claim_supported`, `contradicted`, `unverified`, `human_reviewed`).
+4. **Document-Aware Agents & Prompt Injection Guard (`server/services/documentService.js`)**:
+   - Supports `.txt`, `.md`, `.csv`, `.json`, and `.pdf` (`pdf-parse`) with extension + magic-byte signature validation.
+   - Extracted context is wrapped in `<UNTRUSTED_DOCUMENT>` boundaries and passed to all 4 specialized agents.
+5. **Persistent Background Queue & Restart Recovery (`server/worker.js`)**:
+   - Durable `research_jobs` queue with optimistic locking, exponential backoff retries, restart recovery, and live SSE progress (`/api/projects/:slug/events`).
+   - Preserves full `research_runs` history across retries.
+6. **PostgreSQL Production Support (`server/database/migrations.sql`, `server/database/migrateToPg.js`)**:
+   - SQLite for local development + PostgreSQL schema & non-destructive `npm run migrate:pg` migration script.
+7. **Human-in-the-Loop Review & PDF Reports (`server/services/reportPdf.js`)**:
+   - Inline editing, claim challenging, per-agent approval/rejection, full `review_logs` audit trail, and `pdfkit` PDF export gated on human approval.
 
-    F->>C: Submit startup idea (/contact)
-    C->>S: Dispatch Market, Competitor & Customer agents in parallel
-    S->>T: Execute live Wikipedia, DuckDuckGo, HN & URL checks
-    T-->>S: Return verified/unverified sources & timestamps
-    S->>C: Return structured findings + Business Opportunity synthesis
-    C->>DB: Store findings, evidence items & contradiction flags
-    C-->>F: Transition project to "awaiting_review"
-    F->>DB: Log real interviews, edit findings, challenge claims
-    F->>DB: Approve / Request Revision / Reject
-```
-
----
-
-## 4. Technology Stack
-
-- **Frontend**: React 19, Vite 8, React Router v7, Framer Motion 15, Lenis smooth scroll, Lucide React (preserving the original visual design system, typography, colors, and animations).
-- **Backend**: Node.js 26, Express 5, `node:sqlite` (`DatabaseSync` with WAL mode).
-- **Research Tools**: Wikipedia Search API, DuckDuckGo Instant Answer API, Hacker News Algolia API, Live HTTP URL Verifier (`server/tools/researchTools.js`).
-
----
-
-## 5. Setup & Running Locally
-
-1. **Install dependencies**:
-   ```bash
-   npm install
-   ```
-
-2. **Configure environment variables**:
-   ```bash
-   cp .env.example .env
-   ```
-   Optionally add a **free-tier** API key (`GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, or `OLLAMA_BASE_URL`). If no key is provided, VenturePilot AI still runs live web/API research tools and uses deterministic tool-backed extraction at zero cost.
-
-3. **Run frontend + backend together**:
-   ```bash
-   npm run dev
-   ```
-   - Frontend: `http://localhost:5173`
-   - Backend API: `http://localhost:3001`
-
-4. **Production build**:
-   ```bash
-   npm run build
-   npm start
-   ```
-
----
-
-## 6. AI Model & Tool Disclosure (Frugality & Cost)
-
-| Component | Provider / Source | Cost / Tier | Purpose |
-| :--- | :--- | :--- | :--- |
-| LLM (Optional) | Google Gemini (`gemini-2.5-flash`) | Free Tier (Google AI Studio) | Structured JSON synthesis |
-| LLM (Optional) | Groq (`llama-3.3-70b-versatile`) | Free Tier (Open-Weight) | Fast open-weight alternative |
-| LLM (Optional) | OpenRouter (`:free` models) | Free Tier | Zero-cost model routing |
-| LLM (Optional) | Local Ollama (`llama3.2`) | 100% Local / Free | Offline / private inference |
-| Fallback Mode | `tool-backed-deterministic` | $0.00 | Works with zero API keys |
-| Web Tools | Wikipedia, DuckDuckGo, HN Algolia, HTTP `fetch` | $0.00 (Public APIs) | Live source retrieval & URL checks |
-
-No paid runtime APIs are used. API keys are read strictly from `.env` on the server and never exposed to the frontend.
-
----
-
-## 7. Human Judgment by Design (HITL)
-
-1. **Mandatory Approval Gate**: Completed agent runs enter `awaiting_review`; the Final Startup Validation Report remains locked until the founder clicks **Approve Report**.
-2. **Inline Editing**: Founders can override and edit any agent's summary (`PATCH /api/projects/:slug/findings`).
-3. **Claim Challenging**: Founders can challenge any evidence item (`POST /api/projects/:slug/evidence/:id/challenge`).
-4. **Targeted Revisions**: Requesting a revision re-runs a specific agent with the founder's written instructions.
-5. **Real vs. AI Separation**: Founder-logged customer interviews are stored in `customer_feedback` and displayed separately from `AI ASSUMPTIONS`.
-
----
-
-## 8. Time-Saving Methodology
-
-- **Measured Time**: Server-side millisecond timestamps (`measured_duration_ms`) record actual multi-agent execution time (typically **2.5s–15s** depending on network/LLM latency).
-- **Estimated Manual Baseline**: `18.5 hours` (`1110 minutes`) per startup, explicitly labeled as an estimate covering manual desk research across market sizing, competitor scanning, interview guide creation, and opportunity synthesis.
-- Both values are displayed side-by-side in the workspace and `/playground` (Evidence Lab) without conflating measured execution with estimated manual baselines.
-
----
-
-## 9. Privacy, Responsible AI & Known Limitations
-
-- **Zero Fabricated Statistics**: Agents are instructed never to invent TAM/SAM numbers or competitor pricing; missing data is explicitly surfaced in `missing_data`.
-- **Known Limitations**: Free public search APIs (DuckDuckGo Instant Answer, Wikipedia, HN Algolia) do not cover private market reports or paywalled databases. When public data is sparse, the system flags low confidence and recommends primary founder interviews.
-
----
-
-## 10. Testing Instructions
+## Local Setup
 
 ```bash
-# 1. Production build & lint check
+npm install
+cp .env.example .env
+# Add GEMINI_API_KEY (or set ALLOW_DETERMINISTIC_FALLBACK=true for offline dev testing)
+npm run dev
+```
+
+- Standalone worker (optional when `ENABLE_EMBEDDED_WORKER=false`): `npm run worker`
+- PostgreSQL migration: `DATABASE_URL=postgres://... npm run migrate:pg`
+
+## Automated Testing
+
+```bash
+npm test
 npm run build
 npm run lint
-
-# 2. Start server & test health/analytics
-npm run dev
-# Visit http://localhost:5173, submit a startup idea on /contact,
-# inspect live agent execution on /works/:slug, log an interview,
-# edit a finding, and approve the report.
 ```
+
+`tests/venturepilot.test.js` verifies SSRF blocking, schema validation, file signature validation, anonymous/cross-user/demo access controls, background job execution, HITL approval, PDF generation (`%PDF-`), and logout session revocation.
+
+## Known Limitations
+- Free-tier LLM quotas (e.g. Gemini 15 RPM) may rate-limit concurrent runs; the job queue handles retries with exponential backoff.
+- Public search APIs without `SEARCH_API_KEY` (Wikipedia, DuckDuckGo Instant Answer, HN Algolia) return fewer commercial SaaS landing pages than Tavily/Serper.
+- SMTP password recovery requires configuring `SMTP_HOST`, `SMTP_USER`, `SMTP_PASSWORD`, and `SMTP_FROM` in `.env`.

@@ -3,6 +3,7 @@ import { motion } from "framer-motion";
 import { RollingButton } from "../components/RollingButton";
 import { CtaBanner } from "../components/CtaBanner";
 import { useAuth } from "../context/AuthContext";
+import { apiFetch } from "../lib/api";
 
 const STATUS_BADGE = {
   approved: { bg: "#53c690", text: "#133324", label: "APPROVED" },
@@ -14,20 +15,19 @@ const STATUS_BADGE = {
 };
 
 export function WorksPage() {
-  const { user, authHeaders, token } = useAuth();
+  const { user } = useAuth();
   const [projects, setProjects] = useState([]);
   const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
-    const headers = authHeaders();
     Promise.all([
-      fetch("/api/projects", { headers }).then((r) => {
+      apiFetch("/api/projects").then((r) => {
         if (!r.ok) throw new Error("Failed to load validation projects.");
         return r.json();
       }),
-      fetch("/api/analytics", { headers }).then((r) => (r.ok ? r.json() : null)),
+      apiFetch("/api/analytics").then((r) => (r.ok ? r.json() : null)),
     ])
       .then(([projData, analyticsData]) => {
         setProjects(projData.projects || []);
@@ -38,7 +38,7 @@ export function WorksPage() {
         setError(err.message || "Could not connect to backend.");
         setLoading(false);
       });
-  }, [token]);
+  }, [user]);
 
   return (
     <div style={{ backgroundColor: "#ffffff", paddingTop: 148 }}>

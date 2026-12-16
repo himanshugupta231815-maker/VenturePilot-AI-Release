@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { PLAYGROUND_DATA } from "../data/siteData";
+import { apiFetch } from "../lib/api";
 
 export function PlaygroundPage() {
   const [analytics, setAnalytics] = useState(null);
 
   useEffect(() => {
-    fetch("/api/analytics")
+    apiFetch("/api/analytics")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setAnalytics(d))
       .catch(() => {});

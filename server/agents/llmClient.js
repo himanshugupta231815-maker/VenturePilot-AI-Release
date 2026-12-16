@@ -1,15 +1,18 @@
 /**
- * Free-Tier & Open-Weight LLM Client for VenturePilot AI.
- * Supports:
- *  - Google Gemini Free Tier (GEMINI_API_KEY)
- *  - Groq Free Tier (GROQ_API_KEY)
- *  - OpenRouter Free Tier (:free models via OPENROUTER_API_KEY)
- *  - Local Ollama (OLLAMA_BASE_URL)
+ * Server-Side Free-Tier & Open-Weight LLM Client for VenturePilot AI.
  *
- * Never uses paid runtime APIs or hardcoded keys.
+ * Strict Production AI Mode:
+ *  - Prefers Google Gemini Free Tier (GEMINI_API_KEY / GEMINI_MODEL).
+ *  - Supports Groq Free Tier, OpenRouter :free, and local Ollama when configured.
+ *  - Respects ALLOW_DETERMINISTIC_FALLBACK=false (default in production).
+ *  - Never silently uses paid providers or pretends a failed LLM call succeeded.
  */
 
-const LLM_TIMEOUT_MS = 18000;
+const LLM_TIMEOUT_MS = 22000;
+
+export function isDeterministicFallbackAllowed() {
+  return String(process.env.ALLOW_DETERMINISTIC_FALLBACK || "false").toLowerCase() === "true";
+}
 
 function extractJson(text) {
   const raw = String(text || "").trim();
@@ -37,57 +40,83 @@ function extractJson(text) {
   }
 }
 
+export function validateAgentOutput(schemaName, data) {
+  if (!data || typeof data !== "object" || Array.isArray(data)) {
+    return { valid: false, error: "Output must be a JSON object." };
+  }
+  if (typeof data.summary !== "string" || data.summary.trim().length < 10) {
+    return { valid: false, error: "Field 'summary' must be a non-empty string." };
+  }
+
+  if (schemaName === "market") {
+    if (!Array.isArray(data.opportunities) || !Array.isArray(data.trends) || !Array.isArray(data.missing_data)) {
+      return { valid: false, error: "Market output requires 'opportunities', 'trends', and 'missing_data' arrays." };
+    }
+  } else if (schemaName === "competitor") {
+    if (!Array.isArray(data.competitors) || !Array.isArray(data.market_gaps)) {
+      return { valid: false, error: "Competitor output requires 'competitors' and 'market_gaps' arrays." };
+    }
+  } else if (schemaName === "customer") {
+    if (
+      !Array.isArray(data.segments) ||
+      !Array.isArray(data.ai_assumptions) ||
+      !Array.isArray(data.interview_questions)
+    ) {
+      return { valid: false, error: "Customer output requires 'segments', 'ai_assumptions', and 'interview_questions' arrays." };
+    }
+  } else if (schemaName === "opportunity") {
+    if (
+      !Array.isArray(data.business_models) ||
+      !Array.isArray(data.risks) ||
+      !Array.isArray(data.experiments)
+    ) {
+      return { valid: false, error: "Opportunity output requires 'business_models', 'risks', and 'experiments' arrays." };
+    }
+  } else if (schemaName === "coordinator") {
+    if (!Array.isArray(data.contradictions) || !Array.isArray(data.missing_info)) {
+      return { valid: false, error: "Coordinator output requires 'contradictions' and 'missing_info' arrays." };
+    }
+  }
+
+  return { valid: true };
+}
+
 export function getActiveModelConfig() {
-  const pref = (process.env.AI_PROVIDER || "auto").toLowerCase();
+  const pref = (process.env.AI_PROVIDER || "gemini").toLowerCase();
   const hasGemini = Boolean(process.env.GEMINI_API_KEY);
   const hasGroq = Boolean(process.env.GROQ_API_KEY);
   const hasOpenRouter = Boolean(process.env.OPENROUTER_API_KEY);
   const hasOllama = Boolean(process.env.OLLAMA_BASE_URL);
 
-  const order =
-    pref !== "auto"
-      ? [pref]
-      : ["gemini", "groq", "openrouter", "ollama"];
+  const order = pref !== "auto" ? [pref] : ["gemini", "groq", "openrouter", "ollama"];
 
   for (const provider of order) {
     if (provider === "gemini" && hasGemini) {
-      return {
-        provider: "gemini",
-        model: process.env.GEMINI_MODEL || "gemini-2.5-flash",
-      };
+      return { provider: "gemini", model: process.env.GEMINI_MODEL || "gemini-3.5-flash-lite", configured: true };
     }
     if (provider === "groq" && hasGroq) {
-      return {
-        provider: "groq",
-        model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile",
-      };
+      return { provider: "groq", model: process.env.GROQ_MODEL || "llama-3.3-70b-versatile", configured: true };
     }
     if (provider === "openrouter" && hasOpenRouter) {
       return {
         provider: "openrouter",
         model: process.env.OPENROUTER_MODEL || "meta-llama/llama-3.3-70b-instruct:free",
+        configured: true,
       };
     }
     if (provider === "ollama" && hasOllama) {
-      return {
-        provider: "ollama",
-        model: process.env.OLLAMA_MODEL || "llama3.2",
-      };
+      return { provider: "ollama", model: process.env.OLLAMA_MODEL || "llama3.2", configured: true };
     }
   }
 
   return {
-    provider: "deterministic",
-    model: "tool-backed-deterministic",
+    provider: pref,
+    model: pref === "gemini" ? process.env.GEMINI_MODEL || "gemini-3.5-flash-lite" : "unconfigured",
+    configured: false,
   };
 }
 
-export async function generateStructuredJSON({ systemPrompt, userPrompt }) {
-  const cfg = getActiveModelConfig();
-  if (cfg.provider === "deterministic") {
-    return { ok: false, data: null, modelUsed: cfg.model, reason: "no_api_key_configured" };
-  }
-
+async function callProviderOnce(cfg, systemPrompt, userPrompt) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
 
@@ -106,26 +135,31 @@ export async function generateStructuredJSON({ systemPrompt, userPrompt }) {
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ role: "user", parts: [{ text: userPrompt }] }],
           generationConfig: {
-            temperature: 0.25,
+            temperature: 0.2,
             responseMimeType: "application/json",
           },
         }),
       });
 
       if (!res.ok) {
+        const errText = await res.text().catch(() => "");
         return {
           ok: false,
-          data: null,
-          modelUsed: `gemini:${cfg.model}`,
-          reason: `http_${res.status}`,
+          reason: res.status === 429 ? "rate_limit_or_quota_exceeded" : `http_${res.status}`,
+          error: errText.slice(0, 240) || `Gemini HTTP ${res.status}`,
         };
       }
+
       const json = await res.json();
       const text = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
-      const parsed = extractJson(text);
-      return parsed
-        ? { ok: true, data: parsed, modelUsed: `gemini:${cfg.model}` }
-        : { ok: false, data: null, modelUsed: `gemini:${cfg.model}`, reason: "invalid_json" };
+      const tokenUsage = json?.usageMetadata
+        ? {
+            promptTokens: json.usageMetadata.promptTokenCount || 0,
+            outputTokens: json.usageMetadata.candidatesTokenCount || 0,
+            totalTokens: json.usageMetadata.totalTokenCount || 0,
+          }
+        : {};
+      return { ok: true, text, tokenUsage };
     }
 
     if (cfg.provider === "groq" || cfg.provider === "openrouter") {
@@ -144,7 +178,7 @@ export async function generateStructuredJSON({ systemPrompt, userPrompt }) {
         },
         body: JSON.stringify({
           model: cfg.model,
-          temperature: 0.25,
+          temperature: 0.2,
           response_format: { type: "json_object" },
           messages: [
             { role: "system", content: systemPrompt },
@@ -156,17 +190,14 @@ export async function generateStructuredJSON({ systemPrompt, userPrompt }) {
       if (!res.ok) {
         return {
           ok: false,
-          data: null,
-          modelUsed: `${cfg.provider}:${cfg.model}`,
-          reason: `http_${res.status}`,
+          reason: res.status === 429 ? "rate_limit_or_quota_exceeded" : `http_${res.status}`,
+          error: `${cfg.provider} HTTP ${res.status}`,
         };
       }
       const json = await res.json();
       const text = json?.choices?.[0]?.message?.content || "";
-      const parsed = extractJson(text);
-      return parsed
-        ? { ok: true, data: parsed, modelUsed: `${cfg.provider}:${cfg.model}` }
-        : { ok: false, data: null, modelUsed: `${cfg.provider}:${cfg.model}`, reason: "invalid_json" };
+      const tokenUsage = json?.usage || {};
+      return { ok: true, text, tokenUsage };
     }
 
     if (cfg.provider === "ollama") {
@@ -186,30 +217,136 @@ export async function generateStructuredJSON({ systemPrompt, userPrompt }) {
         }),
       });
       if (!res.ok) {
-        return {
-          ok: false,
-          data: null,
-          modelUsed: `ollama:${cfg.model}`,
-          reason: `http_${res.status}`,
-        };
+        return { ok: false, reason: `http_${res.status}`, error: `Ollama HTTP ${res.status}` };
       }
       const json = await res.json();
-      const text = json?.message?.content || "";
-      const parsed = extractJson(text);
-      return parsed
-        ? { ok: true, data: parsed, modelUsed: `ollama:${cfg.model}` }
-        : { ok: false, data: null, modelUsed: `ollama:${cfg.model}`, reason: "invalid_json" };
+      return { ok: true, text: json?.message?.content || "", tokenUsage: {} };
     }
 
-    return { ok: false, data: null, modelUsed: "tool-backed-deterministic", reason: "unsupported" };
+    return { ok: false, reason: "unsupported_provider", error: `Unsupported AI_PROVIDER: ${cfg.provider}` };
   } catch (err) {
     return {
       ok: false,
-      data: null,
-      modelUsed: `${cfg.provider}:${cfg.model}`,
-      reason: err.name === "AbortError" ? "timeout" : err.message,
+      reason: err.name === "AbortError" ? "timeout" : "network_error",
+      error: err.message,
     };
   } finally {
     clearTimeout(timer);
   }
+}
+
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function sleep(ms) {
+  return new Promise((r) => setTimeout(r, ms));
+}
+
+async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
+  const modelsToTry =
+    cfg.provider === "gemini"
+      ? Array.from(new Set([cfg.model, "gemini-2.5-flash-lite", "gemini-2.5-flash"]))
+      : [cfg.model];
+
+  let lastRes = null;
+  for (const modelName of modelsToTry) {
+    const attemptCfg = { ...cfg, model: modelName };
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const res = await callProviderOnce(attemptCfg, systemPrompt, userPrompt);
+      if (res.ok) {
+        return { ...res, actualModel: modelName };
+      }
+      lastRes = res;
+      const isRetryable =
+        res.reason === "rate_limit_or_quota_exceeded" ||
+        RETRYABLE_STATUS.has(Number(res.reason?.replace("http_", "")));
+      if (!isRetryable) {
+        return res;
+      }
+      if (attempt < 2) {
+        await sleep(1200 * (attempt + 1) + Math.floor(Math.random() * 400));
+      }
+    }
+  }
+  return lastRes || { ok: false, reason: "provider_unavailable", error: "Model temporarily unavailable." };
+}
+
+export async function generateStructuredJSON({ schemaName, systemPrompt, userPrompt }) {
+  const start = Date.now();
+  const cfg = getActiveModelConfig();
+
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      data: null,
+      provider: cfg.provider,
+      modelUsed: cfg.model,
+      isFallback: false,
+      tokenUsage: {},
+      durationMs: Date.now() - start,
+      reason: "missing_api_key",
+      error: `No permitted LLM API key configured for AI_PROVIDER=${cfg.provider}. Configure GEMINI_API_KEY in .env (or set ALLOW_DETERMINISTIC_FALLBACK=true for dev testing).`,
+    };
+  }
+
+  // Attempt 1 (with 503/429 backoff & free-tier Gemini fallback on spike)
+  const first = await callProviderWithRetry(cfg, systemPrompt, userPrompt);
+  if (!first.ok) {
+    return {
+      ok: false,
+      data: null,
+      provider: cfg.provider,
+      modelUsed: cfg.model,
+      isFallback: false,
+      tokenUsage: {},
+      durationMs: Date.now() - start,
+      reason: first.reason,
+      error: first.error,
+    };
+  }
+
+  const usedModel = first.actualModel || cfg.model;
+  let parsed = extractJson(first.text);
+  let check = validateAgentOutput(schemaName, parsed);
+  if (check.valid) {
+    return {
+      ok: true,
+      data: parsed,
+      provider: cfg.provider,
+      modelUsed: usedModel,
+      isFallback: false,
+      tokenUsage: first.tokenUsage || {},
+      durationMs: Date.now() - start,
+    };
+  }
+
+  // Correction retry once for malformed JSON or schema mismatch
+  const retryPrompt = `${userPrompt}\n\nPREVIOUS RESPONSE WAS INVALID (${check.error}). Return ONLY valid JSON matching the exact schema.`;
+  const second = await callProviderWithRetry({ ...cfg, model: usedModel }, systemPrompt, retryPrompt);
+  if (second.ok) {
+    parsed = extractJson(second.text);
+    check = validateAgentOutput(schemaName, parsed);
+    if (check.valid) {
+      return {
+        ok: true,
+        data: parsed,
+        provider: cfg.provider,
+        modelUsed: second.actualModel || usedModel,
+        isFallback: false,
+        tokenUsage: second.tokenUsage || {},
+        durationMs: Date.now() - start,
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    data: null,
+    provider: cfg.provider,
+    modelUsed: usedModel,
+    isFallback: false,
+    tokenUsage: first.tokenUsage || {},
+    durationMs: Date.now() - start,
+    reason: "schema_validation_failed",
+    error: `Model response failed schema validation: ${check.error}`,
+  };
 }

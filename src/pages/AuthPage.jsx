@@ -1,13 +1,15 @@
-import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import React, { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
 import { Lock, LogOut, UserCheck } from "lucide-react";
 import { useAuth } from "../context/AuthContext";
+import { apiFetch } from "../lib/api";
 
 export function AuthPage() {
   const { user, login, register, logout } = useAuth();
   const navigate = useNavigate();
-  const [mode, setMode] = useState("login"); // 'login' | 'register' | 'forgot' | 'reset'
+  const [searchParams] = useSearchParams();
+  const [mode, setMode] = useState("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -16,6 +18,14 @@ export function AuthPage() {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    const tokenParam = searchParams.get("resetToken");
+    if (tokenParam) {
+      setResetToken(tokenParam);
+      setMode("reset");
+    }
+  }, [searchParams]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -30,22 +40,16 @@ export function AuthPage() {
         await register(name, email, password);
         navigate("/contact");
       } else if (mode === "forgot") {
-        const res = await fetch("/api/auth/forgot-password", {
+        const res = await apiFetch("/api/auth/forgot-password", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ email }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || "Failed to request reset.");
-        setMessage(
-          data.resetTokenForDev
-            ? `${data.message} Dev Token: ${data.resetTokenForDev}`
-            : data.message
-        );
-        if (data.resetTokenForDev) setResetToken(data.resetTokenForDev);
-        setMode("reset");
+        setMessage(data.message);
       } else if (mode === "reset") {
-        const res = await fetch("/api/auth/reset-password", {
+        const res = await apiFetch("/api/auth/reset-password", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ token: resetToken, newPassword }),
@@ -241,7 +245,8 @@ export function AuthPage() {
                   <input
                     type="password"
                     required
-                    placeholder="Password (6+ characters)"
+                    minLength={8}
+                    placeholder="Password (8+ characters)"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     style={{ backgroundColor: "#f1f2f3", border: "none", borderRadius: 12, padding: "12px 14px", fontSize: 15 }}
@@ -261,7 +266,8 @@ export function AuthPage() {
                     <input
                       type="password"
                       required
-                      placeholder="New Password (6+ characters)"
+                      minLength={8}
+                      placeholder="New Password (8+ characters)"
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       style={{ backgroundColor: "#f1f2f3", border: "none", borderRadius: 12, padding: "12px 14px", fontSize: 15 }}
@@ -289,14 +295,10 @@ export function AuthPage() {
                     : mode === "register"
                     ? "Create Account"
                     : mode === "forgot"
-                    ? "Send Reset Token"
+                    ? "Send Reset Link"
                     : "Update Password"}
                 </button>
               </form>
-
-              <p className="type-small" style={{ color: "#596078" }}>
-                Demo founder account: <code>founder@venturepilot.ai</code> / <code>VenturePilot2026!</code>
-              </p>
             </>
           )}
         </motion.div>

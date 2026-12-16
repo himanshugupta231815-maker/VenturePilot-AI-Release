@@ -1,9 +1,22 @@
 import crypto from "node:crypto";
-import { db } from "../db.js";
+import { db, sha256 } from "../db.js";
 
-const SECRET =
-  process.env.JWT_SECRET_KEY ||
-  crypto.createHash("sha256").update("venturepilot-dev-secret-change-in-prod").digest("hex");
+const EPHEMERAL_DEV_SECRET = crypto.randomBytes(32).toString("hex");
+
+export function getJwtSecret() {
+  const configured = process.env.JWT_SECRET_KEY || "";
+  if (process.env.NODE_ENV === "production") {
+    if (configured.length < 32) {
+      throw new Error(
+        "FATAL: JWT_SECRET_KEY must be set to at least 32 characters in production."
+      );
+    }
+    return configured;
+  }
+  return configured.length >= 16 ? configured : EPHEMERAL_DEV_SECRET;
+}
+
+const SECRET = getJwtSecret();
 
 function base64UrlEncode(input) {
   return Buffer.from(input)
@@ -24,6 +37,7 @@ export function signToken(payload, expiresInSec = 60 * 60 * 24 * 7) {
   const body = base64UrlEncode(
     JSON.stringify({
       ...payload,
+      jti: crypto.randomBytes(12).toString("hex"),
       iat: Math.floor(Date.now() / 1000),
       exp: Math.floor(Date.now() / 1000) + expiresInSec,
     })
@@ -60,16 +74,55 @@ export function verifyToken(token) {
   }
 }
 
-export function optionalAuth(req, _res, next) {
+export function createUserSession(userId, email) {
+  const token = signToken({ sub: userId, email });
+  const tokenHash = sha256(token);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare(
+    `INSERT INTO sessions (user_id, token_hash, expires_at, revoked_at, created_at)
+     VALUES (?, ?, ?, '', ?)`
+  ).run(userId, tokenHash, expiresAt, now.toISOString());
+  return { token, expiresAt };
+}
+
+export function revokeSession(token) {
+  if (!token) return;
+  db.prepare("UPDATE sessions SET revoked_at = ? WHERE token_hash = ?").run(
+    new Date().toISOString(),
+    sha256(token)
+  );
+}
+
+export function extractRequestToken(req) {
   const authHeader = req.headers.authorization || "";
-  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : null;
+  if (authHeader.startsWith("Bearer ")) {
+    return { token: authHeader.slice(7).trim(), viaCookie: false };
+  }
+  if (req.cookies?.vp_session) {
+    return { token: String(req.cookies.vp_session), viaCookie: true };
+  }
+  return { token: null, viaCookie: false };
+}
+
+export function optionalAuth(req, _res, next) {
+  const { token, viaCookie } = extractRequestToken(req);
   if (token) {
     const payload = verifyToken(token);
     if (payload?.sub) {
-      const user = db
-        .prepare("SELECT id, email, name, created_at FROM users WHERE id = ?")
-        .get(payload.sub);
-      if (user) req.user = user;
+      const session = db
+        .prepare("SELECT * FROM sessions WHERE token_hash = ? AND revoked_at = ''")
+        .get(sha256(token));
+      if (session && session.expires_at > new Date().toISOString()) {
+        const user = db
+          .prepare("SELECT id, email, name, created_at FROM users WHERE id = ?")
+          .get(payload.sub);
+        if (user) {
+          req.user = user;
+          req.authToken = token;
+          req.authViaCookie = viaCookie;
+        }
+      }
     }
   }
   next();
@@ -78,8 +131,49 @@ export function optionalAuth(req, _res, next) {
 export function requireAuth(req, res, next) {
   optionalAuth(req, res, () => {
     if (!req.user) {
-      return res.status(401).json({ error: "Authentication required. Please log in." });
+      return res.status(401).json({ error: "Authentication required. Please sign in." });
+    }
+    const isStateChanging = !["GET", "HEAD", "OPTIONS"].includes(req.method);
+    if (isStateChanging && req.authViaCookie) {
+      const csrfCookie = req.cookies?.vp_csrf;
+      const csrfHeader = req.headers["x-csrf-token"];
+      if (!csrfCookie || !csrfHeader || csrfCookie !== csrfHeader) {
+        return res.status(403).json({ error: "Invalid CSRF token." });
+      }
     }
     next();
   });
+}
+
+export function requireProjectRead(req, res, next) {
+  const project = db.prepare("SELECT * FROM projects WHERE slug = ?").get(req.params.slug);
+  if (!project) {
+    return res.status(404).json({ error: "Project not found." });
+  }
+  if (project.is_public_demo === 1) {
+    req.project = project;
+    return next();
+  }
+  if (!req.user || project.user_id !== req.user.id) {
+    return res.status(403).json({ error: "You do not have permission to access this project." });
+  }
+  req.project = project;
+  next();
+}
+
+export function requireProjectOwner(req, res, next) {
+  const project = db.prepare("SELECT * FROM projects WHERE slug = ?").get(req.params.slug);
+  if (!project) {
+    return res.status(404).json({ error: "Project not found." });
+  }
+  if (project.is_public_demo === 1) {
+    return res.status(403).json({
+      error: "Public demonstration projects are read-only. Create your own project to edit or run research.",
+    });
+  }
+  if (!req.user || project.user_id !== req.user.id) {
+    return res.status(403).json({ error: "You do not own this startup project." });
+  }
+  req.project = project;
+  next();
 }
