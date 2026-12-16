@@ -1,4 +1,5 @@
 import PDFDocument from "pdfkit";
+import { isVerifiedEvidence, isExtractedUnverifiedEvidence } from "./evidenceRules.js";
 
 export function buildReportData(project, researchRun, agentRuns, evidence, customerFeedback, reviewLogs) {
   const byKey = Object.fromEntries(agentRuns.map((r) => [r.agent_key, r]));
@@ -158,9 +159,11 @@ export function streamReportPdf(reportData, res) {
   body(`Recommended Experiments: ${(reportData.businessOpportunity.experiments || []).join("; ")}`);
 
   section("7. Evidence Ledger (Supported vs. Extracted vs. Contradicted)");
-  const supportedEv = reportData.evidence.filter((e) => ["claim_supported", "human_reviewed"].includes(e.status) && !e.challenged);
-  const extractedEv = reportData.evidence.filter((e) => ["retrieved", "source_reachable", "content_extracted"].includes(e.status) && !e.challenged);
-  const unverifiedOrContradicted = reportData.evidence.filter((e) => ["unverified", "contradicted"].includes(e.status) || e.challenged);
+  const supportedEv = reportData.evidence.filter((e) => isVerifiedEvidence(e));
+  const extractedEv = reportData.evidence.filter((e) => isExtractedUnverifiedEvidence(e));
+  const unverifiedOrContradicted = reportData.evidence.filter(
+    (e) => !isVerifiedEvidence(e) && !isExtractedUnverifiedEvidence(e)
+  );
 
   body(`Verified / Human-Reviewed Claims (${supportedEv.length}):`);
   for (const ev of supportedEv) {

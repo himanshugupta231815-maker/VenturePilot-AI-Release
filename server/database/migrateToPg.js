@@ -1,44 +1,43 @@
 /**
- * Safe, Non-Destructive SQLite -> PostgreSQL Migration Utility.
- * Preserves original SQLite DB and validates record counts & foreign keys.
- * Usage: DATABASE_URL=postgres://... node server/database/migrateToPg.js
+ * Safe, Non-Destructive SQLite -> PostgreSQL Data Importer.
+ * Invokes canonical versioned migrations first, preserves original SQLite DB,
+ * and validates record counts & sequences.
+ * Usage: DATABASE_URL=postgres://... npm run import:sqlite-to-pg
  */
 import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import pg from "pg";
 import { DatabaseSync } from "node:sqlite";
+import { runPostgresMigrations } from "./migrate.js";
 
 const { Pool } = pg;
 
-async function migrate() {
-  if (!process.env.DATABASE_URL) {
-    console.error("ERROR: DATABASE_URL environment variable is required.");
-    process.exit(1);
+export async function importSqliteToPostgres({
+  connectionString = process.env.DATABASE_URL,
+  sqlitePath = process.env.SQLITE_PATH || path.resolve(process.cwd(), "server", "data", "venturepilot.db"),
+} = {}) {
+  if (!connectionString) {
+    throw new Error("DATABASE_URL environment variable is required.");
   }
-
-  const sqlitePath =
-    process.env.SQLITE_PATH || path.resolve(process.cwd(), "server", "data", "venturepilot.db");
   if (!fs.existsSync(sqlitePath)) {
-    console.error(`ERROR: SQLite source file not found at ${sqlitePath}`);
-    process.exit(1);
+    throw new Error(`SQLite source file not found at ${sqlitePath}`);
   }
 
+  // 1. Ensure canonical schema migrations are applied first
+  await runPostgresMigrations(connectionString);
+
+  // 2. Open SQLite in read-only mode (never mutates source DB)
   const sqlite = new DatabaseSync(sqlitePath, { readonly: true });
   const pool = new Pool({
-    connectionString: process.env.DATABASE_URL,
+    connectionString,
     ssl: process.env.PG_SSL === "true" ? { rejectUnauthorized: false } : false,
   });
 
   const client = await pool.connect();
+  const importedSummary = {};
   try {
-    const schemaSql = fs.readFileSync(
-      path.resolve(process.cwd(), "server", "database", "migrations.sql"),
-      "utf8"
-    );
-    await client.query(schemaSql);
-
-    const tables = [
+    const serialTables = [
       "users",
       "sessions",
       "password_reset_tokens",
@@ -56,14 +55,17 @@ async function migrate() {
     ];
 
     await client.query("BEGIN");
-    for (const table of tables) {
+    for (const table of serialTables) {
       let rows = [];
       try {
         rows = sqlite.prepare(`SELECT * FROM ${table}`).all();
       } catch {
         continue;
       }
-      if (!rows.length) continue;
+      if (!rows.length) {
+        importedSummary[table] = { sqlite: 0, postgres: 0 };
+        continue;
+      }
 
       const cols = Object.keys(rows[0]);
       const placeholders = cols.map((_, i) => `$${i + 1}`).join(", ");
@@ -77,22 +79,31 @@ async function migrate() {
       );
 
       const pgCount = (await client.query(`SELECT COUNT(*)::int AS cnt FROM ${table}`)).rows[0].cnt;
-      console.log(`[Migrate] ${table}: SQLite=${rows.length}, Postgres=${pgCount}`);
+      importedSummary[table] = { sqlite: rows.length, postgres: pgCount };
       if (pgCount < rows.length) {
         throw new Error(`Record count mismatch on ${table}: expected >= ${rows.length}, got ${pgCount}`);
       }
     }
 
-    await client.query(
-      "INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING",
-      ["001_initial_production_schema"]
-    );
+    // Also import worker_heartbeats (TEXT PK)
+    try {
+      const hbRows = sqlite.prepare("SELECT * FROM worker_heartbeats").all();
+      for (const row of hbRows) {
+        await client.query(
+          `INSERT INTO worker_heartbeats (worker_id, status, active_jobs, last_heartbeat_at, started_at)
+           VALUES ($1, $2, $3, $4, $5) ON CONFLICT (worker_id) DO NOTHING`,
+          [row.worker_id, row.status, row.active_jobs, row.last_heartbeat_at, row.started_at]
+        );
+      }
+    } catch {
+      // Optional if worker_heartbeats does not exist in older SQLite source
+    }
+
     await client.query("COMMIT");
-    console.log("Migration to PostgreSQL completed and validated. Original SQLite DB preserved.");
+    return importedSummary;
   } catch (err) {
     await client.query("ROLLBACK");
-    console.error("Migration failed (rolled back):", err);
-    process.exit(1);
+    throw err;
   } finally {
     client.release();
     await pool.end();
@@ -100,4 +111,14 @@ async function migrate() {
   }
 }
 
-migrate();
+if (process.argv[1] && process.argv[1].endsWith("migrateToPg.js")) {
+  importSqliteToPostgres()
+    .then((summary) => {
+      console.log("SQLite -> PostgreSQL import completed and validated. Original SQLite DB preserved.");
+      console.log(JSON.stringify(summary, null, 2));
+    })
+    .catch((err) => {
+      console.error("SQLite -> PostgreSQL import failed (rolled back):", err.message);
+      process.exit(1);
+    });
+}

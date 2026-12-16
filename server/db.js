@@ -7,7 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 const { Pool } = pg;
 
 export const isPostgres = Boolean(process.env.DATABASE_URL);
-export const REQUIRED_SCHEMA_VERSION = "002_worker_heartbeats_and_cancellation";
+export const REQUIRED_SCHEMA_VERSION = "003_lease_generation_and_run_uniqueness";
 
 if (process.env.NODE_ENV === "production" && !isPostgres) {
   throw new Error("FATAL: DATABASE_URL (PostgreSQL) is required in production. SQLite fallback is disabled.");
@@ -133,10 +133,14 @@ function ensureSqliteSchema(s) {
       locked_at TEXT DEFAULT '',
       locked_by TEXT DEFAULT '',
       lease_expires_at TEXT DEFAULT '',
+      lease_generation INTEGER NOT NULL DEFAULT 0,
+      cancellation_requested_at TEXT DEFAULT '',
       last_error TEXT DEFAULT '',
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_research_runs_project_run_number
+      ON research_runs(project_id, run_number);
     CREATE TABLE IF NOT EXISTS agent_runs (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       research_run_id INTEGER REFERENCES research_runs(id) ON DELETE CASCADE,
@@ -254,9 +258,11 @@ function ensureSqliteSchema(s) {
 
   const alters = [
     "ALTER TABLE research_jobs ADD COLUMN lease_expires_at TEXT DEFAULT ''",
+    "ALTER TABLE research_jobs ADD COLUMN lease_generation INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE research_jobs ADD COLUMN cancellation_requested_at TEXT DEFAULT ''",
     "ALTER TABLE research_runs ADD COLUMN cancellation_requested_at TEXT DEFAULT ''",
     "ALTER TABLE uploaded_documents ADD COLUMN content_base64 TEXT DEFAULT ''",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_research_runs_project_run_number ON research_runs(project_id, run_number)",
   ];
   for (const sql of alters) {
     try {
@@ -370,14 +376,67 @@ export async function verifyDatabaseReadiness() {
     if (!migTable?.tbl) {
       throw new Error("Database schema_migrations table missing. Run 'npm run migrate' before starting.");
     }
-    const ver = await queryOne(
-      "SELECT version FROM schema_migrations WHERE version = ?",
-      [REQUIRED_SCHEMA_VERSION]
-    );
-    if (!ver) {
+    const appliedRows = await queryAll("SELECT version, checksum FROM schema_migrations");
+    const appliedMap = new Map(appliedRows.map((r) => [r.version, r.checksum || ""]));
+
+    if (!appliedMap.has(REQUIRED_SCHEMA_VERSION)) {
       throw new Error(
         `Database missing required migration '${REQUIRED_SCHEMA_VERSION}'. Run 'npm run migrate' before starting.`
       );
+    }
+
+    const migrationsDir = path.resolve(process.cwd(), "server", "database", "migrations");
+    if (fs.existsSync(migrationsDir)) {
+      const files = fs.readdirSync(migrationsDir).filter((f) => f.endsWith(".sql")).sort();
+      for (const file of files) {
+        const version = file.replace(/\.sql$/, "");
+        if (!appliedMap.has(version)) {
+          throw new Error(`Database missing migration '${version}'. Run 'npm run migrate' before starting.`);
+        }
+        const storedChecksum = appliedMap.get(version);
+        if (storedChecksum) {
+          const sql = fs.readFileSync(path.join(migrationsDir, file), "utf8");
+          const expectedChecksum = crypto.createHash("sha256").update(sql).digest("hex");
+          if (storedChecksum !== expectedChecksum) {
+            throw new Error(`Migration checksum mismatch detected for '${version}'.`);
+          }
+        }
+      }
+    }
+
+    const reqTables = [
+      "users",
+      "projects",
+      "research_runs",
+      "research_jobs",
+      "agent_runs",
+      "evidence_items",
+      "worker_heartbeats",
+      "uploaded_documents",
+      "document_chunks",
+    ];
+    const tableRows = await queryAll(
+      "SELECT table_name FROM information_schema.tables WHERE table_schema = 'public'"
+    );
+    const tableSet = new Set(tableRows.map((r) => r.table_name));
+    const missingTables = reqTables.filter((t) => !tableSet.has(t));
+    if (missingTables.length > 0) {
+      throw new Error(`Database missing required tables: ${missingTables.join(", ")}`);
+    }
+
+    const colRows = await queryAll(
+      `SELECT table_name, column_name FROM information_schema.columns
+       WHERE table_schema = 'public' AND table_name IN ('research_jobs', 'uploaded_documents')`
+    );
+    const colSet = new Set(colRows.map((r) => `${r.table_name}.${r.column_name}`));
+    for (const reqCol of [
+      "research_jobs.lease_generation",
+      "research_jobs.cancellation_requested_at",
+      "uploaded_documents.content_base64",
+    ]) {
+      if (!colSet.has(reqCol)) {
+        throw new Error(`Database missing required column '${reqCol}'. Run 'npm run migrate' before starting.`);
+      }
     }
   }
   await queryOne("SELECT 1 as ok");

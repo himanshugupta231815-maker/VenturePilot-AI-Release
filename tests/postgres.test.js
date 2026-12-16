@@ -6,8 +6,18 @@ if (!testDbUrl) {
   console.error("SKIPPED/BLOCKED: TEST_DATABASE_URL is required for PostgreSQL integration tests.");
   process.exit(1);
 }
-if (!/test/i.test(testDbUrl)) {
-  console.error("REFUSED: TEST_DATABASE_URL must point to an isolated test database (name containing 'test').");
+
+let dbName = "";
+try {
+  const parsed = new URL(testDbUrl);
+  dbName = parsed.pathname.replace(/^\/+/, "");
+} catch {
+  console.error("REFUSED: TEST_DATABASE_URL is not a valid PostgreSQL URL.");
+  process.exit(1);
+}
+
+if (!/test/i.test(dbName)) {
+  console.error(`REFUSED: Target database name '${dbName}' must contain 'test' to prevent destructive runs on production.`);
   process.exit(1);
 }
 
@@ -24,21 +34,34 @@ const {
   withTransaction,
   closeDatabase,
 } = await import("../server/db.js");
-const { enqueueResearchJob, claimNextJob } = await import("../server/worker.js");
+const {
+  enqueueResearchJob,
+  claimNextJob,
+  assertJobOwnership,
+  recoverInterruptedJobs,
+  cancelProjectJobs,
+} = await import("../server/worker.js");
 
 test.after(async () => {
   await closeDatabase();
 });
 
-test("PostgreSQL migrations are idempotent and pass readiness verification", async () => {
+test("PostgreSQL migrations are idempotent, detect checksum mismatches, and pass readiness verification", async () => {
   const first = await runPostgresMigrations(testDbUrl);
-  assert.ok(first.totalMigrations >= 2);
+  assert.ok(first.totalMigrations >= 3);
   const second = await runPostgresMigrations(testDbUrl);
   assert.equal(second.appliedNow.length, 0, "Repeated migration should apply 0 new files");
   await verifyDatabaseReadiness();
+
+  // Verify checksum mismatch detection
+  const origRow = await queryOne("SELECT checksum FROM schema_migrations WHERE version = '001_initial_schema'");
+  assert.ok(origRow?.checksum);
+  await execute("UPDATE schema_migrations SET checksum = 'tampered_checksum' WHERE version = '001_initial_schema'");
+  await assert.rejects(() => runPostgresMigrations(testDbUrl), /checksum mismatch/i);
+  await execute("UPDATE schema_migrations SET checksum = ? WHERE version = '001_initial_schema'", [origRow.checksum]);
 });
 
-test("PostgreSQL transactions roll back cleanly and worker SKIP LOCKED prevents duplicate claims", async () => {
+test("PostgreSQL transactions roll back, SKIP LOCKED prevents duplicate claims, and lease_generation fences stale workers", async () => {
   const email = `pgtest-${Date.now()}@example.com`;
   await assert.rejects(async () => {
     await withTransaction(async (tx) => {
@@ -64,15 +87,33 @@ test("PostgreSQL transactions roll back cleanly and worker SKIP LOCKED prevents 
     [userId, `pg-test-${Date.now()}`, new Date().toISOString(), new Date().toISOString()]
   );
 
-  await enqueueResearchJob({ projectId, userId });
+  const { jobId } = await enqueueResearchJob({ projectId, userId });
 
   // Competing concurrent workers claim the single job; only 1 must succeed!
   const [claim1, claim2] = await Promise.all([
     claimNextJob("pg-worker-1"),
     claimNextJob("pg-worker-2"),
   ]);
-  const claimedCount = [claim1, claim2].filter(Boolean).length;
-  assert.equal(claimedCount, 1, "Only one worker may claim a single queued job");
+  const winners = [claim1, claim2].filter(Boolean);
+  assert.equal(winners.length, 1, "Only one worker may claim a single queued job");
+  const firstWinner = winners[0];
+  assert.equal(firstWinner.lease_generation, 1);
+
+  // Expire lease & recover -> second worker reclaims with lease_generation = 2
+  await execute("UPDATE research_jobs SET lease_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [jobId]);
+  await recoverInterruptedJobs();
+  const reclaimed = await claimNextJob("pg-worker-3");
+  assert.ok(reclaimed);
+  assert.equal(reclaimed.locked_by, "pg-worker-3");
+  assert.equal(reclaimed.lease_generation, 2);
+
+  // Stale worker is fenced out
+  await assert.rejects(() => assertJobOwnership(jobId, firstWinner.locked_by, 1), /LEASE_LOST/);
+
+  // New owner cancels/completes cleanly
+  await cancelProjectJobs(projectId);
+  const jobRow = await queryOne("SELECT cancellation_requested_at FROM research_jobs WHERE id = ?", [jobId]);
+  assert.ok(jobRow.cancellation_requested_at);
 
   await execute("DELETE FROM users WHERE id = ?", [userId]);
 });

@@ -29,6 +29,7 @@ import {
 import authRoutes from "./routes/auth.js";
 import { processAndStoreDocument } from "./services/documentService.js";
 import { buildReportData, streamReportPdf } from "./services/reportPdf.js";
+import { isVerifiedEvidence } from "./services/evidenceRules.js";
 import { cancelProjectJobs, enqueueResearchJob, startWorkerLoop } from "./worker.js";
 
 if (process.env.NODE_ENV === "production") {
@@ -816,11 +817,7 @@ app.get("/api/analytics", optionalAuth, async (req, res, next) => {
       : [];
 
     // Only claim_supported and explicitly human_reviewed (and not challenged) count as verified evidence
-    const verifiedEvidence = evidence.filter(
-      (e) =>
-        Number(e.challenged_by_human) !== 1 &&
-        ["claim_supported", "human_reviewed"].includes(e.verification_status)
-    ).length;
+    const verifiedEvidence = evidence.filter((e) => isVerifiedEvidence(e)).length;
 
     const fbRow = projectIds.length
       ? await queryOne(

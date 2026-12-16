@@ -36,14 +36,21 @@ globalThis.fetch = async (input, init) => {
 
 const { startServer } = await import("../server/index.js");
 const { closeDatabase, execute, queryOne, insertAndGetId } = await import("../server/db.js");
-const { validateExternalUrl } = await import("../server/tools/researchTools.js");
+const { validateExternalUrl, setResearchTransport, resetResearchTransport, extractSourceContent } = await import(
+  "../server/tools/researchTools.js"
+);
 const { validateAgentOutput } = await import("../server/agents/llmClient.js");
 const { validateFileSignature, processAndStoreDocument, retrieveRelevantDocumentChunks } = await import(
   "../server/services/documentService.js"
 );
-const { enqueueResearchJob, claimNextJob, tickWorker, cancelProjectJobs, recoverInterruptedJobs } = await import(
-  "../server/worker.js"
-);
+const {
+  enqueueResearchJob,
+  claimNextJob,
+  tickWorker,
+  cancelProjectJobs,
+  recoverInterruptedJobs,
+  assertJobOwnership,
+} = await import("../server/worker.js");
 
 let server;
 let baseUrl;
@@ -69,11 +76,24 @@ function cookieHeaders(jar, includeCsrf = true) {
 }
 
 test.before(async () => {
+  setResearchTransport(async (targetUrl, _check, options = {}) => {
+    if (options.signal?.aborted) {
+      throw new Error("JOB_CANCELLED");
+    }
+    return {
+      status: 200,
+      ok: true,
+      headers: { "content-type": "text/html" },
+      text: async () => `<html><head><title>Mocked Source</title></head><body><main>Mocked offline content for ${targetUrl}</main></body></html>`,
+      json: async () => ({ query: { search: [] }, hits: [], RelatedTopics: [] }),
+    };
+  });
   server = await startServer(0);
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 });
 
 test.after(async () => {
+  resetResearchTransport();
   if (server) await new Promise((resolve) => server.close(resolve));
   await closeDatabase();
   try {
@@ -139,19 +159,55 @@ test("Worker ownership (locked_by), lease recovery, and queued job cancellation"
   const [c1, c2] = await Promise.all([claimNextJob("worker-A"), claimNextJob("worker-B")]);
   const winners = [c1, c2].filter(Boolean);
   assert.equal(winners.length, 1);
-  assert.equal(winners[0].locked_by, winners[0].locked_by);
+  const winnerId = winners[0].locked_by;
+  const loserId = winnerId === "worker-A" ? "worker-B" : "worker-A";
+  assert.ok(["worker-A", "worker-B"].includes(winnerId));
+  assert.equal(winners[0].lease_generation, 1);
 
-  // Simulate expired lease & recovery
+  const dbClaimed = await queryOne("SELECT status, locked_by, lease_generation FROM research_jobs WHERE id = ?", [jobId]);
+  assert.equal(dbClaimed.status, "running");
+  assert.equal(dbClaimed.locked_by, winnerId);
+  assert.equal(dbClaimed.lease_generation, 1);
+
+  // Losing worker cannot complete or assert ownership
+  await assert.rejects(() => assertJobOwnership(jobId, loserId, 1), /LEASE_LOST/);
+  const loserAttempt = await execute(
+    "UPDATE research_jobs SET status = 'completed' WHERE id = ? AND status = 'running' AND locked_by = ? AND lease_generation = ?",
+    [jobId, loserId, 1]
+  );
+  assert.equal(loserAttempt.changes, 0);
+
+  // Simulate expired lease & recovery -> new worker reclaims with incremented lease_generation
   await execute("UPDATE research_jobs SET lease_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [jobId]);
   await recoverInterruptedJobs();
   const recovered = await queryOne("SELECT status, locked_by FROM research_jobs WHERE id = ?", [jobId]);
   assert.equal(recovered.status, "retrying");
   assert.equal(recovered.locked_by, "");
 
-  // Cancel queued/retrying job
+  const reclaimed = await claimNextJob("worker-C");
+  assert.ok(reclaimed);
+  assert.equal(reclaimed.locked_by, "worker-C");
+  assert.equal(reclaimed.lease_generation, 2);
+
+  // Old winner (stale worker) is fenced out by lease_generation
+  await assert.rejects(() => assertJobOwnership(jobId, winnerId, 1), /LEASE_LOST/);
+
+  // New owner can complete cleanly
+  const ownerComplete = await execute(
+    "UPDATE research_jobs SET status = 'completed', locked_at = '', locked_by = '', lease_expires_at = '' WHERE id = ? AND status = 'running' AND locked_by = ? AND lease_generation = ?",
+    [jobId, "worker-C", 2]
+  );
+  assert.equal(ownerComplete.changes, 1);
+
+  // Enqueue second job and verify queued cancellation + AbortSignal propagation on research tools
+  const { jobId: jobId2 } = await enqueueResearchJob({ projectId, userId });
   await cancelProjectJobs(projectId);
-  const cancelled = await queryOne("SELECT status FROM research_jobs WHERE id = ?", [jobId]);
+  const cancelled = await queryOne("SELECT status FROM research_jobs WHERE id = ?", [jobId2]);
   assert.equal(cancelled.status, "cancelled");
+
+  const abortCtrl = new AbortController();
+  abortCtrl.abort("USER_CANCELLED");
+  await assert.rejects(() => extractSourceContent("https://example.com/test", abortCtrl.signal), /JOB_CANCELLED/);
 
   await execute("DELETE FROM users WHERE id = ?", [userId]);
 });

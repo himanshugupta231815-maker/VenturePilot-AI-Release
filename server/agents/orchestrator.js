@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import { queryOne, queryAll, execute, insertAndGetId } from "../db.js";
 import {
   searchWikipedia,
@@ -12,7 +13,17 @@ import {
 } from "./llmClient.js";
 import { retrieveRelevantDocumentChunks } from "../services/documentService.js";
 
+const executionGuardStorage = new AsyncLocalStorage();
+
+async function assertWriteAllowed() {
+  const guard = executionGuardStorage.getStore();
+  if (guard?.checkCancelled) {
+    await guard.checkCancelled();
+  }
+}
+
 async function emitEvent(researchRunId, projectId, eventType, agentKey, message) {
+  await assertWriteAllowed();
   await execute(
     `INSERT INTO execution_events (research_run_id, project_id, event_type, agent_key, message, created_at)
      VALUES (?, ?, ?, ?, ?, ?)`,
@@ -21,6 +32,7 @@ async function emitEvent(researchRunId, projectId, eventType, agentKey, message)
 }
 
 async function updateAgentRun(runId, patch) {
+  await assertWriteAllowed();
   const fields = [];
   const values = [];
   for (const [k, v] of Object.entries(patch)) {
@@ -32,6 +44,7 @@ async function updateAgentRun(runId, patch) {
 }
 
 async function insertEvidence(researchRunId, projectId, agentKey, item) {
+  await assertWriteAllowed();
   await execute(
     `INSERT INTO evidence_items (
       research_run_id, project_id, agent_key, claim_text, claim_type, verification_status,
@@ -77,13 +90,13 @@ async function runMarketAgent(project, researchRunId, agentRunId, revisionNotes 
   const marketQuery = `${project.industry || project.category} ${project.geography || ""} ${project.target_market}`.trim().slice(0, 90);
 
   const [wikiRes, searchRes, docContext] = await Promise.all([
-    searchWikipedia(queryBase),
-    searchConfigurableProvider(marketQuery),
+    searchWikipedia(queryBase, signal),
+    searchConfigurableProvider(marketQuery, signal),
     retrieveRelevantDocumentChunks(project.id, `market industry trends tam sam ${marketQuery}`, 3),
   ]);
 
   const combined = [...wikiRes.results, ...searchRes.results].slice(0, 6);
-  const extractions = await Promise.all(combined.slice(0, 3).map((r) => extractSourceContent(r.url)));
+  const extractions = await Promise.all(combined.slice(0, 3).map((r) => extractSourceContent(r.url, signal)));
 
   for (let i = 0; i < combined.length; i++) {
     const src = combined[i];
@@ -189,13 +202,13 @@ async function runCompetitorAgent(project, researchRunId, agentRunId, revisionNo
 
   const compQuery = `${project.industry || project.category} competitors software ${buildKeywords(project)}`.slice(0, 90);
   const [searchRes, hnRes, docContext] = await Promise.all([
-    searchConfigurableProvider(compQuery),
-    searchHackerNews(`${project.industry || project.category} ${project.title}`.slice(0, 60)),
+    searchConfigurableProvider(compQuery, signal),
+    searchHackerNews(`${project.industry || project.category} ${project.title}`.slice(0, 60), signal),
     retrieveRelevantDocumentChunks(project.id, `competitors pricing alternatives positioning ${compQuery}`, 3),
   ]);
 
   const sources = [...searchRes.results, ...hnRes.results].slice(0, 6);
-  const extractions = await Promise.all(sources.slice(0, 3).map((s) => extractSourceContent(s.url)));
+  const extractions = await Promise.all(sources.slice(0, 3).map((s) => extractSourceContent(s.url, signal)));
 
   for (let i = 0; i < Math.min(sources.length, 3); i++) {
     const s = sources[i];
@@ -554,126 +567,154 @@ Return strict JSON: { "summary": string, "contradictions": string[], "missing_in
 
 export async function executeResearchRun(researchRunId, targetAgent = "", revisionNotes = "", options = {}) {
   const { signal = null, checkCancelled = async () => {} } = options;
-  const run = await queryOne("SELECT * FROM research_runs WHERE id = ?", [researchRunId]);
-  if (!run) throw new Error(`Research run ${researchRunId} not found.`);
-  const project = await queryOne("SELECT * FROM projects WHERE id = ?", [run.project_id]);
-  if (!project) throw new Error(`Project ${run.project_id} not found.`);
+  return executionGuardStorage.run({ checkCancelled }, async () => {
+    const run = await queryOne("SELECT * FROM research_runs WHERE id = ?", [researchRunId]);
+    if (!run) throw new Error(`Research run ${researchRunId} not found.`);
+    const project = await queryOne("SELECT * FROM projects WHERE id = ?", [run.project_id]);
+    if (!project) throw new Error(`Project ${run.project_id} not found.`);
 
-  await checkCancelled();
-  const pipelineStart = Date.now();
-  const startedAt = new Date().toISOString();
+    await checkCancelled();
+    const pipelineStart = Date.now();
+    const startedAt = new Date().toISOString();
 
-  await execute("UPDATE research_runs SET status = 'running', started_at = ? WHERE id = ?", [
-    startedAt,
-    researchRunId,
-  ]);
-  await execute("UPDATE projects SET status = 'researching', updated_at = ? WHERE id = ?", [
-    startedAt,
-    project.id,
-  ]);
-
-  const agents = [
-    { key: "coordinator", name: "AI Research Coordinator" },
-    { key: "market", name: "Market Research Agent" },
-    { key: "competitor", name: "Competitor Intelligence Agent" },
-    { key: "customer", name: "Customer Discovery Agent" },
-    { key: "opportunity", name: "Business Opportunity Agent" },
-  ];
-
-  const runIds = {};
-  for (const ag of agents) {
-    const existing = await queryOne(
-      "SELECT id FROM agent_runs WHERE research_run_id = ? AND agent_key = ?",
-      [researchRunId, ag.key]
-    );
-    if (!existing) {
-      runIds[ag.key] = await insertAndGetId(
-        "INSERT INTO agent_runs (research_run_id, project_id, agent_key, agent_name, status) VALUES (?, ?, ?, ?, 'pending')",
-        [researchRunId, project.id, ag.key, ag.name]
-      );
-    } else {
-      runIds[ag.key] = existing.id;
-    }
-  }
-
-  await checkCancelled();
-  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
-  const [marketRes, compRes, custRes] = await Promise.all([
-    runMarketAgent(project, researchRunId, runIds.market, targetAgent === "market" ? revisionNotes : "", signal),
-    delay(250).then(() =>
-      runCompetitorAgent(project, researchRunId, runIds.competitor, targetAgent === "competitor" ? revisionNotes : "", signal)
-    ),
-    delay(500).then(() =>
-      runCustomerAgent(project, researchRunId, runIds.customer, targetAgent === "customer" ? revisionNotes : "", signal)
-    ),
-  ]);
-
-  await checkCancelled();
-  const oppRes = await runOpportunityAgent(
-    project,
-    researchRunId,
-    runIds.opportunity,
-    marketRes.findings || {},
-    compRes.findings || {},
-    custRes.findings || {},
-    targetAgent === "opportunity" ? revisionNotes : "",
-    signal
-  );
-
-  await checkCancelled();
-  const coordRes = await runCoordinatorSynthesis(
-    project,
-    researchRunId,
-    runIds.coordinator,
-    marketRes,
-    compRes,
-    custRes,
-    oppRes,
-    signal
-  );
-
-  await checkCancelled();
-
-  const anyFailed = !marketRes.ok || !compRes.ok || !custRes.ok || !oppRes.ok || !coordRes.ok;
-  const totalMs = Date.now() - pipelineStart;
-  const completedAt = new Date().toISOString();
-  const cfg = getActiveModelConfig();
-  const firstError =
-    marketRes.error || compRes.error || custRes.error || oppRes.error || coordRes.error || "";
-
-  const finalRunStatus = anyFailed ? "failed" : "awaiting_review";
-  await execute(
-    `UPDATE research_runs
-     SET status = ?, model_provider = ?, model_name = ?, is_fallback = ?,
-         completed_at = ?, duration_ms = ?, error_message = ?
-     WHERE id = ?`,
-    [
-      finalRunStatus,
-      coordRes.isFallback ? "dev-fallback" : cfg.provider,
-      coordRes.isFallback ? "deterministic-dev-fallback" : (coordRes.modelUsed || cfg.model),
-      coordRes.isFallback ? 1 : 0,
-      completedAt,
-      totalMs,
-      firstError,
+    await execute("UPDATE research_runs SET status = 'running', started_at = ? WHERE id = ?", [
+      startedAt,
       researchRunId,
-    ]
-  );
-
-  await execute(
-    `UPDATE projects
-     SET status = ?, human_decision = 'pending', measured_duration_ms = ?,
-         model_used = ?, updated_at = ?
-     WHERE id = ?`,
-    [
-      finalRunStatus,
-      totalMs,
-      coordRes.isFallback ? "deterministic-dev-fallback" : `${cfg.provider}:${coordRes.modelUsed || cfg.model}`,
-      completedAt,
+    ]);
+    await execute("UPDATE projects SET status = 'researching', updated_at = ? WHERE id = ?", [
+      startedAt,
       project.id,
-    ]
-  );
+    ]);
 
-  if (anyFailed) {
-    throw new Error(firstError || "One or more AI agents failed.");
-  }
+    const agents = [
+      { key: "coordinator", name: "AI Research Coordinator" },
+      { key: "market", name: "Market Research Agent" },
+      { key: "competitor", name: "Competitor Intelligence Agent" },
+      { key: "customer", name: "Customer Discovery Agent" },
+      { key: "opportunity", name: "Business Opportunity Agent" },
+    ];
+
+    const runIds = {};
+    const existingAgents = {};
+    for (const ag of agents) {
+      const existing = await queryOne(
+        "SELECT id, status, findings_json, provider, model_used, is_fallback, duration_ms FROM agent_runs WHERE research_run_id = ? AND agent_key = ?",
+        [researchRunId, ag.key]
+      );
+      if (!existing) {
+        runIds[ag.key] = await insertAndGetId(
+          "INSERT INTO agent_runs (research_run_id, project_id, agent_key, agent_name, status) VALUES (?, ?, ?, ?, 'pending')",
+          [researchRunId, project.id, ag.key, ag.name]
+        );
+      } else {
+        runIds[ag.key] = existing.id;
+        existingAgents[ag.key] = existing;
+      }
+    }
+
+    const reuseIfCompleted = (key) => {
+      const ex = existingAgents[key];
+      if (ex && ex.status === "completed" && (!targetAgent || targetAgent !== key)) {
+        try {
+          return {
+            ok: true,
+            findings: JSON.parse(ex.findings_json || "{}"),
+            duration: ex.duration_ms || 0,
+            provider: ex.provider || "",
+            modelUsed: ex.model_used || "",
+            isFallback: Boolean(ex.is_fallback),
+          };
+        } catch {
+          return null;
+        }
+      }
+      return null;
+    };
+
+    await checkCancelled();
+    const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+    const [marketRes, compRes, custRes] = await Promise.all([
+      reuseIfCompleted("market") ||
+        runMarketAgent(project, researchRunId, runIds.market, targetAgent === "market" ? revisionNotes : "", signal),
+      reuseIfCompleted("competitor") ||
+        delay(250).then(() =>
+          runCompetitorAgent(project, researchRunId, runIds.competitor, targetAgent === "competitor" ? revisionNotes : "", signal)
+        ),
+      reuseIfCompleted("customer") ||
+        delay(500).then(() =>
+          runCustomerAgent(project, researchRunId, runIds.customer, targetAgent === "customer" ? revisionNotes : "", signal)
+        ),
+    ]);
+
+    await checkCancelled();
+    const oppRes =
+      reuseIfCompleted("opportunity") ||
+      (await runOpportunityAgent(
+        project,
+        researchRunId,
+        runIds.opportunity,
+        marketRes.findings || {},
+        compRes.findings || {},
+        custRes.findings || {},
+        targetAgent === "opportunity" ? revisionNotes : "",
+        signal
+      ));
+
+    await checkCancelled();
+    const coordRes = await runCoordinatorSynthesis(
+      project,
+      researchRunId,
+      runIds.coordinator,
+      marketRes,
+      compRes,
+      custRes,
+      oppRes,
+      signal
+    );
+
+    await checkCancelled();
+
+    const anyFailed = !marketRes.ok || !compRes.ok || !custRes.ok || !oppRes.ok || !coordRes.ok;
+    const totalMs = Date.now() - pipelineStart;
+    const completedAt = new Date().toISOString();
+    const cfg = getActiveModelConfig();
+    const firstError =
+      marketRes.error || compRes.error || custRes.error || oppRes.error || coordRes.error || "";
+
+    const finalRunStatus = anyFailed ? "failed" : "awaiting_review";
+    await execute(
+      `UPDATE research_runs
+       SET status = ?, model_provider = ?, model_name = ?, is_fallback = ?,
+           completed_at = ?, duration_ms = ?, error_message = ?
+       WHERE id = ?`,
+      [
+        finalRunStatus,
+        coordRes.isFallback ? "dev-fallback" : cfg.provider,
+        coordRes.isFallback ? "deterministic-dev-fallback" : (coordRes.modelUsed || cfg.model),
+        coordRes.isFallback ? 1 : 0,
+        completedAt,
+        totalMs,
+        firstError,
+        researchRunId,
+      ]
+    );
+
+    await execute(
+      `UPDATE projects
+       SET status = ?, human_decision = 'pending', measured_duration_ms = ?,
+           model_used = ?, updated_at = ?
+       WHERE id = ?`,
+      [
+        finalRunStatus,
+        totalMs,
+        coordRes.isFallback ? "deterministic-dev-fallback" : `${cfg.provider}:${coordRes.modelUsed || cfg.model}`,
+        completedAt,
+        project.id,
+      ]
+    );
+
+    if (anyFailed) {
+      throw new Error(firstError || "One or more AI agents failed.");
+    }
+  });
 }

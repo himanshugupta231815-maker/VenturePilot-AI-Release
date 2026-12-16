@@ -13,7 +13,7 @@
     "start": "node server/index.js",
     "worker": "node server/worker.js",
     "migrate": "node server/database/migrate.js",
-    "migrate:pg": "node server/database/migrateToPg.js",
+    "import:sqlite-to-pg": "node server/database/migrateToPg.js",
     "package:release": "node scripts/package-release.mjs",
     "test": "node --test tests/venturepilot.test.js",
     "test:live-ai": "node --test tests/live-ai.test.js",

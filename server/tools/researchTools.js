@@ -18,6 +18,32 @@ const MAX_HTML_BYTES = 250 * 1024;
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const sourceCache = new Map();
 
+let customTransport = null;
+
+/**
+ * Dependency-injection hook for isolated unit/integration tests.
+ * Allows tests to mock or block external HTTP/HTTPS research requests without mutating production code.
+ */
+export function setResearchTransport(fn) {
+  customTransport = typeof fn === "function" ? fn : null;
+}
+
+export function resetResearchTransport() {
+  customTransport = null;
+}
+
+function throwIfAborted(signal) {
+  if (signal?.aborted) {
+    const reason = String(signal.reason || "");
+    throw new Error(reason === "LEASE_LOST" ? "LEASE_LOST" : "JOB_CANCELLED");
+  }
+}
+
+function isCancellationError(err) {
+  const msg = String(err?.message || "");
+  return msg === "JOB_CANCELLED" || msg === "LEASE_LOST";
+}
+
 function isPrivateIp(ip) {
   if (!ip) return true;
   if (ip.startsWith("::ffff:")) {
@@ -87,10 +113,32 @@ export async function validateExternalUrl(rawUrl) {
 }
 
 function requestWithPinnedIp(targetUrl, check, options = {}) {
+  const signal = options.signal || null;
+  throwIfAborted(signal);
+
+  if (customTransport) {
+    return customTransport(targetUrl, check, options);
+  }
+
   return new Promise((resolve, reject) => {
     const parsed = new URL(targetUrl);
     const mod = parsed.protocol === "https:" ? https : http;
     const method = options.method || "GET";
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    };
+
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
     const req = mod.request(
       parsed,
       {
@@ -121,6 +169,9 @@ function requestWithPinnedIp(targetUrl, check, options = {}) {
           }
         });
         res.on("end", () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
           resolve({
             status: res.statusCode || 0,
             ok: (res.statusCode || 0) >= 200 && (res.statusCode || 0) < 300,
@@ -130,7 +181,9 @@ function requestWithPinnedIp(targetUrl, check, options = {}) {
           });
         });
         res.on("close", () => {
-          if (totalBytes > MAX_HTML_BYTES) {
+          if (!settled && totalBytes > MAX_HTML_BYTES) {
+            settled = true;
+            cleanup();
             resolve({
               status: res.statusCode || 200,
               ok: (res.statusCode || 200) >= 200 && (res.statusCode || 200) < 300,
@@ -143,10 +196,21 @@ function requestWithPinnedIp(targetUrl, check, options = {}) {
       }
     );
 
+    const onAbort = () => {
+      const reason = String(signal?.reason || "");
+      const err = new Error(reason === "LEASE_LOST" ? "LEASE_LOST" : "JOB_CANCELLED");
+      req.destroy(err);
+      fail(err);
+    };
+
+    if (signal) {
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
     req.on("timeout", () => {
       req.destroy(new Error("Request timeout"));
     });
-    req.on("error", reject);
+    req.on("error", fail);
     if (options.body) req.write(options.body);
     req.end();
   });
@@ -155,6 +219,7 @@ function requestWithPinnedIp(targetUrl, check, options = {}) {
 async function fetchSafeExternal(url, options = {}, maxRedirects = 2) {
   let currentUrl = url;
   for (let hop = 0; hop <= maxRedirects; hop++) {
+    throwIfAborted(options.signal);
     const check = await validateExternalUrl(currentUrl);
     if (!check.safe) {
       throw new Error(`SSRF_BLOCKED: ${check.reason}`);
@@ -171,14 +236,15 @@ async function fetchSafeExternal(url, options = {}, maxRedirects = 2) {
   throw new Error("Too many redirects");
 }
 
-export async function searchWikipedia(query) {
+export async function searchWikipedia(query, signal = null) {
   const q = String(query || "").trim();
   if (!q) return { tool: "wikipedia_search", query: q, results: [], error: "Empty query" };
   try {
+    throwIfAborted(signal);
     const url = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
       q
     )}&srlimit=4&format=json&utf8=1`;
-    const res = await fetchSafeExternal(url);
+    const res = await fetchSafeExternal(url, { signal });
     if (!res.ok) return { tool: "wikipedia_search", query: q, results: [], error: `HTTP ${res.status}` };
     const json = await res.json();
     const hits = json?.query?.search || [];
@@ -195,18 +261,20 @@ export async function searchWikipedia(query) {
       })),
     };
   } catch (err) {
+    if (isCancellationError(err)) throw err;
     return { tool: "wikipedia_search", query: q, results: [], error: err.message };
   }
 }
 
-export async function searchDuckDuckGo(query) {
+export async function searchDuckDuckGo(query, signal = null) {
   const q = String(query || "").trim();
   if (!q) return { tool: "duckduckgo_search", query: q, results: [], error: "Empty query" };
   try {
+    throwIfAborted(signal);
     const url = `https://api.duckduckgo.com/?q=${encodeURIComponent(
       q
     )}&format=json&no_html=1&skip_disambig=1`;
-    const res = await fetchSafeExternal(url);
+    const res = await fetchSafeExternal(url, { signal });
     if (!res.ok) return { tool: "duckduckgo_search", query: q, results: [], error: `HTTP ${res.status}` };
     const json = await res.json();
     const results = [];
@@ -234,18 +302,20 @@ export async function searchDuckDuckGo(query) {
     }
     return { tool: "duckduckgo_search", query: q, results };
   } catch (err) {
+    if (isCancellationError(err)) throw err;
     return { tool: "duckduckgo_search", query: q, results: [], error: err.message };
   }
 }
 
-export async function searchHackerNews(query) {
+export async function searchHackerNews(query, signal = null) {
   const q = String(query || "").trim();
   if (!q) return { tool: "hn_algolia_search", query: q, results: [], error: "Empty query" };
   try {
+    throwIfAborted(signal);
     const url = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(
       q
     )}&tags=story&hitsPerPage=4`;
-    const res = await fetchSafeExternal(url);
+    const res = await fetchSafeExternal(url, { signal });
     if (!res.ok) return { tool: "hn_algolia_search", query: q, results: [], error: `HTTP ${res.status}` };
     const json = await res.json();
     return {
@@ -266,11 +336,13 @@ export async function searchHackerNews(query) {
         }),
     };
   } catch (err) {
+    if (isCancellationError(err)) throw err;
     return { tool: "hn_algolia_search", query: q, results: [], error: err.message };
   }
 }
 
-export async function searchConfigurableProvider(query) {
+export async function searchConfigurableProvider(query, signal = null) {
+  throwIfAborted(signal);
   const provider = (process.env.SEARCH_PROVIDER || "auto").toLowerCase();
   const apiKey = process.env.SEARCH_API_KEY || "";
   const maxResults = Math.min(10, Number(process.env.SEARCH_MAX_RESULTS || 6));
@@ -279,6 +351,7 @@ export async function searchConfigurableProvider(query) {
     try {
       const res = await fetchSafeExternal("https://api.tavily.com/search", {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ api_key: apiKey, query, max_results: maxResults, include_answer: false }),
       });
@@ -299,6 +372,7 @@ export async function searchConfigurableProvider(query) {
       }
       return { tool: "tavily_search", query, results: [], error: `Tavily HTTP ${res.status}`, providerFailed: true };
     } catch (err) {
+      if (isCancellationError(err)) throw err;
       return { tool: "tavily_search", query, results: [], error: err.message, providerFailed: true };
     }
   }
@@ -307,6 +381,7 @@ export async function searchConfigurableProvider(query) {
     try {
       const res = await fetchSafeExternal("https://google.serper.dev/search", {
         method: "POST",
+        signal,
         headers: { "Content-Type": "application/json", "X-API-KEY": apiKey },
         body: JSON.stringify({ q: query, num: maxResults }),
       });
@@ -327,17 +402,19 @@ export async function searchConfigurableProvider(query) {
       }
       return { tool: "serper_search", query, results: [], error: `Serper HTTP ${res.status}`, providerFailed: true };
     } catch (err) {
+      if (isCancellationError(err)) throw err;
       return { tool: "serper_search", query, results: [], error: err.message, providerFailed: true };
     }
   }
 
-  return searchDuckDuckGo(query);
+  return searchDuckDuckGo(query, signal);
 }
 
 /**
  * Extracts readable article/main content, canonical URL, title, and publication date.
  */
-export async function extractSourceContent(url) {
+export async function extractSourceContent(url, signal = null) {
+  throwIfAborted(signal);
   const target = String(url || "").trim();
   const checkedAt = new Date().toISOString();
 
@@ -347,7 +424,7 @@ export async function extractSourceContent(url) {
   }
 
   try {
-    const res = await fetchSafeExternal(target, { method: "GET" });
+    const res = await fetchSafeExternal(target, { method: "GET", signal });
     const status = res.status;
     const reachable = status >= 200 && status < 400;
     let title = "";
@@ -405,6 +482,7 @@ export async function extractSourceContent(url) {
     sourceCache.set(target, { ts: Date.now(), data: result });
     return result;
   } catch (err) {
+    if (isCancellationError(err)) throw err;
     return {
       url: target,
       canonicalUrl: target,
