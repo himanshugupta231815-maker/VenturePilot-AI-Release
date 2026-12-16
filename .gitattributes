@@ -1,6 +1,8 @@
 .env export-ignore
-.env.* export-ignore
-!.env.example
+.env.local export-ignore
+.env.production export-ignore
+.env.development export-ignore
+.env.test export-ignore
 *.db export-ignore
 *.db-wal export-ignore
 *.db-shm export-ignore
