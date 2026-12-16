@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 const { Pool } = pg;
 
 export const isPostgres = Boolean(process.env.DATABASE_URL);
+export const REQUIRED_SCHEMA_VERSION = "002_worker_heartbeats_and_cancellation";
 
 if (process.env.NODE_ENV === "production" && !isPostgres) {
   throw new Error("FATAL: DATABASE_URL (PostgreSQL) is required in production. SQLite fallback is disabled.");
@@ -242,10 +243,19 @@ function ensureSqliteSchema(s) {
       message TEXT NOT NULL,
       created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS worker_heartbeats (
+      worker_id TEXT PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'active',
+      active_jobs INTEGER NOT NULL DEFAULT 0,
+      last_heartbeat_at TEXT NOT NULL,
+      started_at TEXT NOT NULL
+    );
   `);
 
   const alters = [
     "ALTER TABLE research_jobs ADD COLUMN lease_expires_at TEXT DEFAULT ''",
+    "ALTER TABLE research_jobs ADD COLUMN cancellation_requested_at TEXT DEFAULT ''",
+    "ALTER TABLE research_runs ADD COLUMN cancellation_requested_at TEXT DEFAULT ''",
     "ALTER TABLE uploaded_documents ADD COLUMN content_base64 TEXT DEFAULT ''",
   ];
   for (const sql of alters) {
@@ -296,6 +306,8 @@ export async function insertAndGetId(sql, params = []) {
   return res.lastInsertRowid;
 }
 
+let sqliteTxQueue = Promise.resolve();
+
 export async function withTransaction(fn) {
   await initDatabase();
   if (isPostgres) {
@@ -322,6 +334,14 @@ export async function withTransaction(fn) {
     }
   }
 
+  // Serialize SQLite transactions across async microtasks
+  const prev = sqliteTxQueue;
+  let releaseLock;
+  sqliteTxQueue = new Promise((r) => {
+    releaseLock = r;
+  });
+  await prev;
+
   const tx = {
     queryOne: async (sql, params = []) => sqliteDb.prepare(sql).get(...params) || null,
     queryAll: async (sql, params = []) => sqliteDb.prepare(sql).all(...params),
@@ -336,7 +356,31 @@ export async function withTransaction(fn) {
   } catch (err) {
     sqliteDb.exec("ROLLBACK");
     throw err;
+  } finally {
+    releaseLock();
   }
+}
+
+export async function verifyDatabaseReadiness() {
+  await initDatabase();
+  if (isPostgres) {
+    const migTable = await queryOne(
+      "SELECT to_regclass('public.schema_migrations') as tbl"
+    );
+    if (!migTable?.tbl) {
+      throw new Error("Database schema_migrations table missing. Run 'npm run migrate' before starting.");
+    }
+    const ver = await queryOne(
+      "SELECT version FROM schema_migrations WHERE version = ?",
+      [REQUIRED_SCHEMA_VERSION]
+    );
+    if (!ver) {
+      throw new Error(
+        `Database missing required migration '${REQUIRED_SCHEMA_VERSION}'. Run 'npm run migrate' before starting.`
+      );
+    }
+  }
+  await queryOne("SELECT 1 as ok");
 }
 
 export async function closeDatabase() {

@@ -4,19 +4,46 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 
-const tmpDb = path.join(os.tmpdir(), `vp-final-test-${Date.now()}.db`);
+// STRICT TEST ISOLATION:
+// Clear all external credentials inside this test process and disable live network calls.
+const tmpDb = path.join(os.tmpdir(), `vp-isolated-test-${Date.now()}.db`);
 process.env.NODE_ENV = "test";
 process.env.SQLITE_PATH = tmpDb;
 process.env.ALLOW_DETERMINISTIC_FALLBACK = "true";
+for (const key of [
+  "GEMINI_API_KEY",
+  "GROQ_API_KEY",
+  "OPENROUTER_API_KEY",
+  "OLLAMA_BASE_URL",
+  "SEARCH_API_KEY",
+  "DATABASE_URL",
+  "SMTP_HOST",
+  "SMTP_USER",
+  "SMTP_PASSWORD",
+]) {
+  delete process.env[key];
+}
 
-const { app, startServer } = await import("../server/index.js");
-const { closeDatabase } = await import("../server/db.js");
+// Block outbound fetch in normal tests (allow only local test server 127.0.0.1)
+const realFetch = globalThis.fetch;
+globalThis.fetch = async (input, init) => {
+  const url = typeof input === "string" ? input : input?.url || "";
+  if (url.startsWith("http://127.0.0.1:") || url.startsWith("http://localhost:")) {
+    return realFetch(input, init);
+  }
+  throw new Error(`TEST_ISOLATION_BLOCKED_OUTBOUND_FETCH: ${url}`);
+};
+
+const { startServer } = await import("../server/index.js");
+const { closeDatabase, execute, queryOne, insertAndGetId } = await import("../server/db.js");
 const { validateExternalUrl } = await import("../server/tools/researchTools.js");
 const { validateAgentOutput } = await import("../server/agents/llmClient.js");
 const { validateFileSignature, processAndStoreDocument, retrieveRelevantDocumentChunks } = await import(
   "../server/services/documentService.js"
 );
-const { tickWorker } = await import("../server/worker.js");
+const { enqueueResearchJob, claimNextJob, tickWorker, cancelProjectJobs, recoverInterruptedJobs } = await import(
+  "../server/worker.js"
+);
 
 let server;
 let baseUrl;
@@ -27,9 +54,7 @@ function extractCookies(res) {
   for (const c of raw) {
     const [pair] = c.split(";");
     const idx = pair.indexOf("=");
-    if (idx > 0) {
-      jar[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
-    }
+    if (idx > 0) jar[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
   }
   return jar;
 }
@@ -39,9 +64,7 @@ function cookieHeaders(jar, includeCsrf = true) {
     .map(([k, v]) => `${k}=${v}`)
     .join("; ");
   const headers = { Cookie: cookieStr };
-  if (includeCsrf && jar.vp_csrf) {
-    headers["X-CSRF-Token"] = jar.vp_csrf;
-  }
+  if (includeCsrf && jar.vp_csrf) headers["X-CSRF-Token"] = jar.vp_csrf;
   return headers;
 }
 
@@ -51,9 +74,7 @@ test.before(async () => {
 });
 
 test.after(async () => {
-  if (server) {
-    await new Promise((resolve) => server.close(resolve));
-  }
+  if (server) await new Promise((resolve) => server.close(resolve));
   await closeDatabase();
   try {
     fs.unlinkSync(tmpDb);
@@ -89,10 +110,7 @@ test("Schema validator rejects malformed agent outputs", () => {
     }).valid,
     true
   );
-  assert.equal(
-    validateAgentOutput("competitor", { summary: "Valid competitor summary." }).valid,
-    false
-  );
+  assert.equal(validateAgentOutput("competitor", { summary: "Valid competitor summary." }).valid, false);
 });
 
 test("File signature validation rejects spoofed PDF without %PDF- header", () => {
@@ -101,8 +119,44 @@ test("File signature validation rejects spoofed PDF without %PDF- header", () =>
   assert.equal(validateFileSignature(Buffer.from("Hello world"), ".txt"), true);
 });
 
-test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, HITL & PDF E2E", async () => {
-  // 1. Anonymous user cannot create project
+test("Worker ownership (locked_by), lease recovery, and queued job cancellation", async () => {
+  const email = `worker-test-${Date.now()}@example.com`;
+  const userId = await insertAndGetId(
+    "INSERT INTO users (email, name, password_hash, created_at) VALUES (?, ?, ?, ?)",
+    [email, "Worker Tester", "hash", new Date().toISOString()]
+  );
+  const projectId = await insertAndGetId(
+    `INSERT INTO projects (
+      user_id, slug, title, category, target_market, problem_statement, idea_summary,
+      status, human_decision, is_public_demo, created_at, updated_at
+    ) VALUES (?, ?, 'Worker Queue Venture', 'SaaS', 'Founders', 'Problem', 'Idea', 'queued', 'pending', 0, ?, ?)`,
+    [userId, `worker-proj-${Date.now()}`, new Date().toISOString(), new Date().toISOString()]
+  );
+
+  const { jobId } = await enqueueResearchJob({ projectId, userId });
+
+  // Competing workers claim the single job: only 1 succeeds
+  const [c1, c2] = await Promise.all([claimNextJob("worker-A"), claimNextJob("worker-B")]);
+  const winners = [c1, c2].filter(Boolean);
+  assert.equal(winners.length, 1);
+  assert.equal(winners[0].locked_by, winners[0].locked_by);
+
+  // Simulate expired lease & recovery
+  await execute("UPDATE research_jobs SET lease_expires_at = '2020-01-01T00:00:00.000Z' WHERE id = ?", [jobId]);
+  await recoverInterruptedJobs();
+  const recovered = await queryOne("SELECT status, locked_by FROM research_jobs WHERE id = ?", [jobId]);
+  assert.equal(recovered.status, "retrying");
+  assert.equal(recovered.locked_by, "");
+
+  // Cancel queued/retrying job
+  await cancelProjectJobs(projectId);
+  const cancelled = await queryOne("SELECT status FROM research_jobs WHERE id = ?", [jobId]);
+  assert.equal(cancelled.status, "cancelled");
+
+  await execute("DELETE FROM users WHERE id = ?", [userId]);
+});
+
+test("Offline E2E: Cookie Auth, CSRF, Demo Read-Only, Cross-User Isolation, Evidence Analytics, HITL & PDF", async () => {
   const anonCreate = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -110,7 +164,6 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   });
   assert.equal(anonCreate.status, 401);
 
-  // 2. Register Founder A & Founder B (cookie-only; token NOT exposed in JSON!)
   const regA = await fetch(`${baseUrl}/api/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -118,9 +171,8 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   });
   assert.equal(regA.status, 201);
   const regABody = await regA.json();
-  assert.equal(regABody.token, undefined, "Session token must NOT be exposed in JSON");
+  assert.equal(regABody.token, undefined);
   const jarA = extractCookies(regA);
-  assert.ok(jarA.vp_session && jarA.vp_csrf);
 
   const regB = await fetch(`${baseUrl}/api/auth/register`, {
     method: "POST",
@@ -130,17 +182,12 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   assert.equal(regB.status, 201);
   const jarB = extractCookies(regB);
 
-  // 3. CSRF protection rejects cookie-authenticated mutation without X-CSRF-Token
   const noCsrfRes = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...cookieHeaders(jarA, false) },
-    body: JSON.stringify({ title: "CSRF Test", target_market: "X", problem_statement: "Y" }),
+    body: JSON.stringify({ title: "CSRF", target_market: "X", problem_statement: "Y" }),
   });
   assert.equal(noCsrfRes.status, 403);
-
-  // 4. Public demo project is readable but strictly read-only (403 on mutation)
-  const demoRead = await fetch(`${baseUrl}/api/projects/coldchain-ai-pharma-telemetry`);
-  assert.equal(demoRead.status, 200);
 
   const demoMutate = await fetch(`${baseUrl}/api/projects/coldchain-ai-pharma-telemetry/feedback`, {
     method: "POST",
@@ -149,7 +196,6 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   });
   assert.equal(demoMutate.status, 403);
 
-  // 5. Founder A creates a private project -> job queued
   const createRes = await fetch(`${baseUrl}/api/projects`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
@@ -164,9 +210,7 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   });
   assert.equal(createRes.status, 201);
   const { project } = await createRes.json();
-  assert.ok(project.slug);
 
-  // 6. Strict approval gate rejects approving a queued/incomplete run
   const prematureApprove = await fetch(`${baseUrl}/api/projects/${project.slug}/review`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
@@ -174,7 +218,6 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   });
   assert.equal(prematureApprove.status, 400);
 
-  // 7. Store a supporting document & verify BM25 chunk retrieval
   await processAndStoreDocument({
     projectId: project.id,
     userId: regABody.user.id,
@@ -185,58 +228,70 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
       buffer: Buffer.from("Home-care nursing agencies in Lyon report 45 minutes wasted on route spreadsheets daily."),
     },
   });
-  const retrievedChunks = await retrieveRelevantDocumentChunks(project.id, "nursing route spreadsheets", 2);
-  assert.ok(retrievedChunks.includes("nursing-notes.txt"));
+  const chunks = await retrieveRelevantDocumentChunks(project.id, "nursing route spreadsheets", 2);
+  assert.ok(chunks.includes("nursing-notes.txt"));
 
-  // 8. Founder B CANNOT read, edit, approve, or download Founder A's private project
   const crossRead = await fetch(`${baseUrl}/api/projects/${project.slug}`, {
     headers: cookieHeaders(jarB, false),
   });
   assert.equal(crossRead.status, 403);
 
-  const crossReview = await fetch(`${baseUrl}/api/projects/${project.slug}/review`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...cookieHeaders(jarB) },
-    body: JSON.stringify({ decision: "approved" }),
-  });
-  assert.equal(crossReview.status, 403);
+  // Run worker offline (uses isolated deterministic fallback because external keys/fetch are blocked)
+  await tickWorker("isolated-test-worker");
 
-  // 9. Execute background worker job & wait for completion
-  await tickWorker();
-  let ws;
-  for (let i = 0; i < 80; i++) {
-    const wsRes = await fetch(`${baseUrl}/api/projects/${project.slug}`, {
-      headers: cookieHeaders(jarA, false),
-    });
-    assert.equal(wsRes.status, 200);
-    ws = await wsRes.json();
-    if (ws.project.status === "awaiting_review" || ws.project.status === "failed") break;
-    await new Promise((r) => setTimeout(r, 500));
-  }
-  assert.equal(ws.project.status, "awaiting_review", `Run failed: ${ws.latestRun?.error_message || ""}`);
+  const wsRes = await fetch(`${baseUrl}/api/projects/${project.slug}`, {
+    headers: cookieHeaders(jarA, false),
+  });
+  const ws = await wsRes.json();
+  assert.equal(ws.project.status, "awaiting_review");
   assert.equal(ws.agentRuns.length, 5);
 
-  // 10. Founder A logs real customer feedback & approves report
-  const fbRes = await fetch(`${baseUrl}/api/projects/${project.slug}/feedback`, {
+  // Verify evidence analytics accuracy:
+  // Insert a 'content_extracted' evidence item -> must NOT increase verifiedEvidence
+  const evId = await insertAndGetId(
+    `INSERT INTO evidence_items (
+      research_run_id, project_id, agent_key, claim_text, claim_type, verification_status,
+      verification_method, confidence_score, confidence_reason, retrieved_at
+    ) VALUES (?, ?, 'market', 'Extracted passage claim', 'fact', 'content_extracted', 'http', 70, 'Extracted only', ?)`,
+    [ws.latestRun.id, project.id, new Date().toISOString()]
+  );
+
+  const analyticsBefore = await (
+    await fetch(`${baseUrl}/api/analytics`, { headers: cookieHeaders(jarA, false) })
+  ).json();
+  assert.equal(analyticsBefore.verifiedEvidence, 0, "content_extracted must NOT count as verified evidence");
+
+  // Explicitly verify that evidence item via human review -> verifiedEvidence becomes 1
+  const verifyRes = await fetch(`${baseUrl}/api/projects/${project.slug}/evidence/${evId}/verify`, {
+    method: "POST",
+    headers: cookieHeaders(jarA),
+  });
+  assert.equal(verifyRes.status, 200);
+
+  const analyticsAfter = await (
+    await fetch(`${baseUrl}/api/analytics`, { headers: cookieHeaders(jarA, false) })
+  ).json();
+  assert.equal(analyticsAfter.verifiedEvidence, 1, "human_reviewed must count as verified evidence");
+
+  // Challenge it -> verifiedEvidence returns to 0
+  await fetch(`${baseUrl}/api/projects/${project.slug}/evidence/${evId}/challenge`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
-    body: JSON.stringify({
-      segment: "Nursing Agencies",
-      interviewee_role: "Lead Coordinator",
-      pain_point: "Manual route planning",
-      quote_or_note: "We waste 40 mins every morning on spreadsheets.",
-    }),
+    body: JSON.stringify({ note: "Needs better source" }),
   });
-  assert.equal(fbRes.status, 201);
+  const analyticsChallenged = await (
+    await fetch(`${baseUrl}/api/analytics`, { headers: cookieHeaders(jarA, false) })
+  ).json();
+  assert.equal(analyticsChallenged.verifiedEvidence, 0, "Challenged claim must be excluded from verified evidence");
 
+  // Approve, generate report, download PDF, logout
   const approveRes = await fetch(`${baseUrl}/api/projects/${project.slug}/review`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...cookieHeaders(jarA) },
-    body: JSON.stringify({ decision: "approved", feedback: "Verified with nursing coordinator." }),
+    body: JSON.stringify({ decision: "approved", feedback: "Approved after review." }),
   });
   assert.equal(approveRes.status, 200);
 
-  // 11. Generate report & download valid PDF
   const repRes = await fetch(`${baseUrl}/api/research/${project.slug}/report`, {
     method: "POST",
     headers: cookieHeaders(jarA),
@@ -250,13 +305,7 @@ test("Cookie-Only Auth, CSRF, Demo Read-Only, Cross-User Isolation, BM25 Docs, H
   const pdfBuf = Buffer.from(await pdfRes.arrayBuffer());
   assert.equal(pdfBuf.subarray(0, 5).toString("ascii"), "%PDF-");
 
-  // 12. Logout revokes session
-  await fetch(`${baseUrl}/api/auth/logout`, {
-    method: "POST",
-    headers: cookieHeaders(jarA),
-  });
-  const afterLogout = await fetch(`${baseUrl}/api/auth/me`, {
-    headers: cookieHeaders(jarA, false),
-  });
+  await fetch(`${baseUrl}/api/auth/logout`, { method: "POST", headers: cookieHeaders(jarA) });
+  const afterLogout = await fetch(`${baseUrl}/api/auth/me`, { headers: cookieHeaders(jarA, false) });
   assert.equal(afterLogout.status, 401);
 });

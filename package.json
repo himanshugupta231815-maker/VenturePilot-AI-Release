@@ -14,8 +14,10 @@
     "worker": "node server/worker.js",
     "migrate": "node server/database/migrate.js",
     "migrate:pg": "node server/database/migrateToPg.js",
-    "package:release": "git archive --format=zip --output=../VenturePilot-AI-Release.zip HEAD",
-    "test": "node --test tests/venturepilot.test.js"
+    "package:release": "node scripts/package-release.mjs",
+    "test": "node --test tests/venturepilot.test.js",
+    "test:live-ai": "node --test tests/live-ai.test.js",
+    "test:postgres": "node --test tests/postgres.test.js"
   },
   "dependencies": {
     "concurrently": "^10.1.0",

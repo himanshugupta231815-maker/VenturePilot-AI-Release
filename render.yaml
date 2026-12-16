@@ -3,7 +3,7 @@ services:
     name: venturepilot-web
     env: node
     plan: free
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci && npm run migrate && npm run build
     startCommand: npm start
     healthCheckPath: /api/health/ready
     envVars:

@@ -121,9 +121,12 @@ export function getActiveModelConfig() {
   };
 }
 
-async function callProviderOnce(cfg, systemPrompt, userPrompt) {
+async function callProviderOnce(cfg, systemPrompt, userPrompt, externalSignal = null) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), LLM_TIMEOUT_MS);
+  const combinedSignal = externalSignal
+    ? AbortSignal.any([controller.signal, externalSignal])
+    : controller.signal;
 
   try {
     if (cfg.provider === "gemini") {
@@ -134,7 +137,7 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt) {
 
       const res = await fetch(endpoint, {
         method: "POST",
-        signal: controller.signal,
+        signal: combinedSignal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -176,7 +179,7 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt) {
 
       const res = await fetch(url, {
         method: "POST",
-        signal: controller.signal,
+        signal: combinedSignal,
         headers: {
           "Content-Type": "application/json",
           Authorization: `Bearer ${apiKey}`,
@@ -208,7 +211,7 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt) {
       const baseUrl = process.env.OLLAMA_BASE_URL.replace(/\/$/, "");
       const res = await fetch(`${baseUrl}/api/chat`, {
         method: "POST",
-        signal: controller.signal,
+        signal: combinedSignal,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           model: cfg.model,
@@ -239,7 +242,7 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt) {
   }
 }
 
-async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
+async function callProviderWithRetry(cfg, systemPrompt, userPrompt, signal = null) {
   // Only try explicitly configured fallback models if GEMINI_FALLBACK_MODELS is set; never silently switch
   const explicitFallbacks =
     cfg.provider === "gemini" && process.env.GEMINI_FALLBACK_MODELS
@@ -251,9 +254,15 @@ async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
   for (const modelName of modelsToTry) {
     const attemptCfg = { ...cfg, model: modelName };
     for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await callProviderOnce(attemptCfg, systemPrompt, userPrompt);
+      if (signal?.aborted) {
+        return { ok: false, reason: "cancelled", error: "Cancelled by signal." };
+      }
+      const res = await callProviderOnce(attemptCfg, systemPrompt, userPrompt, signal);
       if (res.ok) {
         return { ...res, actualModel: modelName, switchedModel: modelName !== cfg.model };
+      }
+      if (signal?.aborted) {
+        return { ok: false, reason: "cancelled", error: "Cancelled by signal." };
       }
       lastRes = res;
       const isRetryable =
@@ -270,9 +279,13 @@ async function callProviderWithRetry(cfg, systemPrompt, userPrompt) {
   return lastRes || { ok: false, reason: "provider_unavailable", error: "Configured model temporarily unavailable." };
 }
 
-export async function generateStructuredJSON({ schemaName, systemPrompt, userPrompt }) {
+export async function generateStructuredJSON({ schemaName, systemPrompt, userPrompt, signal = null }) {
   const start = Date.now();
   const cfg = getActiveModelConfig();
+
+  if (signal?.aborted) {
+    return { ok: false, data: null, provider: cfg.provider, modelUsed: cfg.model, isFallback: false, reason: "cancelled", error: "Cancelled" };
+  }
 
   if (!cfg.configured) {
     return {
@@ -288,7 +301,7 @@ export async function generateStructuredJSON({ schemaName, systemPrompt, userPro
     };
   }
 
-  const first = await callProviderWithRetry(cfg, systemPrompt, userPrompt);
+  const first = await callProviderWithRetry(cfg, systemPrompt, userPrompt, signal);
   if (!first.ok) {
     return {
       ok: false,
@@ -319,7 +332,7 @@ export async function generateStructuredJSON({ schemaName, systemPrompt, userPro
   }
 
   const retryPrompt = `${userPrompt}\n\nPREVIOUS RESPONSE WAS INVALID (${check.error}). Return ONLY valid JSON matching the exact schema.`;
-  const second = await callProviderWithRetry({ ...cfg, model: usedModel }, systemPrompt, retryPrompt);
+  const second = await callProviderWithRetry({ ...cfg, model: usedModel }, systemPrompt, retryPrompt, signal);
   if (second.ok) {
     parsed = extractJson(second.text);
     check = validateAgentOutput(schemaName, parsed);

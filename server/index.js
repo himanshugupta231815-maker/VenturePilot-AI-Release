@@ -10,6 +10,8 @@ import multer from "multer";
 import {
   isPostgres,
   initDatabase,
+  verifyDatabaseReadiness,
+  REQUIRED_SCHEMA_VERSION,
   queryOne,
   queryAll,
   execute,
@@ -165,20 +167,38 @@ app.get("/api/health", (_req, res) => {
 
 app.get("/api/health/ready", async (_req, res) => {
   try {
-    await queryOne("SELECT 1 as ok");
+    await verifyDatabaseReadiness();
     const q = await queryOne(
       "SELECT COUNT(*) as cnt FROM research_jobs WHERE status IN ('queued', 'running', 'retrying')"
     );
+    const activeWorker = await queryOne(
+      "SELECT worker_id, status, last_heartbeat_at FROM worker_heartbeats WHERE status = 'active' ORDER BY last_heartbeat_at DESC LIMIT 1"
+    );
+    const workerFresh =
+      activeWorker && Date.now() - new Date(activeWorker.last_heartbeat_at).getTime() < 45000;
+
+    if (process.env.NODE_ENV === "production" && !workerFresh) {
+      return res.status(503).json({
+        ok: false,
+        database: isPostgres ? "postgresql_connected" : "sqlite_connected",
+        schemaVersion: REQUIRED_SCHEMA_VERSION,
+        workerReady: false,
+        error: "No active background worker heartbeat detected within 45s.",
+      });
+    }
+
     res.json({
       ok: true,
       database: isPostgres ? "postgresql_connected" : "sqlite_connected",
+      schemaVersion: REQUIRED_SCHEMA_VERSION,
+      workerReady: Boolean(workerFresh || process.env.NODE_ENV !== "production"),
       activeQueueDepth: Number(q?.cnt || 0),
     });
   } catch (err) {
     res.status(503).json({
       ok: false,
       database: "error",
-      error: process.env.NODE_ENV === "production" ? "Database unavailable" : err.message,
+      error: process.env.NODE_ENV === "production" ? "Database not ready" : err.message,
     });
   }
 });
@@ -524,6 +544,42 @@ app.post("/api/projects/:slug/feedback", requireAuth, requireProjectOwner, async
   }
 });
 
+app.post("/api/projects/:slug/evidence/:id/verify", requireAuth, requireProjectOwner, async (req, res, next) => {
+  try {
+    const item = await queryOne("SELECT * FROM evidence_items WHERE id = ? AND project_id = ?", [
+      Number(req.params.id),
+      req.project.id,
+    ]);
+    if (!item) return res.status(404).json({ error: "Evidence item not found" });
+
+    const now = new Date().toISOString();
+    await execute(
+      `UPDATE evidence_items
+       SET verification_status = 'human_reviewed',
+           human_review_status = 'approved',
+           challenged_by_human = 0
+       WHERE id = ?`,
+      [item.id]
+    );
+    await execute(
+      `INSERT INTO review_logs (research_run_id, project_id, user_id, action, actor, target_agent, notes, created_at)
+       VALUES (?, ?, ?, 'verify_evidence', ?, ?, ?, ?)`,
+      [
+        item.research_run_id,
+        req.project.id,
+        req.user.id,
+        req.user.name,
+        item.agent_key,
+        `Explicitly verified evidence claim #${item.id}`,
+        now,
+      ]
+    );
+    res.json({ ok: true });
+  } catch (err) {
+    next(err);
+  }
+});
+
 app.post("/api/projects/:slug/evidence/:id/challenge", requireAuth, requireProjectOwner, async (req, res, next) => {
   try {
     const { note } = req.body || {};
@@ -754,13 +810,16 @@ app.get("/api/analytics", optionalAuth, async (req, res, next) => {
 
     const evidence = projectIds.length
       ? await queryAll(
-          `SELECT verification_status FROM evidence_items WHERE project_id IN (${placeholders})`,
+          `SELECT verification_status, challenged_by_human FROM evidence_items WHERE project_id IN (${placeholders})`,
           projectIds
         )
       : [];
 
-    const verifiedEvidence = evidence.filter((e) =>
-      ["content_extracted", "claim_supported", "human_reviewed"].includes(e.verification_status)
+    // Only claim_supported and explicitly human_reviewed (and not challenged) count as verified evidence
+    const verifiedEvidence = evidence.filter(
+      (e) =>
+        Number(e.challenged_by_human) !== 1 &&
+        ["claim_supported", "human_reviewed"].includes(e.verification_status)
     ).length;
 
     const fbRow = projectIds.length
@@ -819,6 +878,7 @@ if (fs.existsSync(distPath)) {
 
 export async function startServer(port = PORT) {
   await initDatabase();
+  await verifyDatabaseReadiness();
   await seedInitialProjects();
   if (
     process.env.NODE_ENV !== "production" &&

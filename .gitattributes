@@ -1,0 +1,11 @@
+.env export-ignore
+.env.* export-ignore
+!.env.example
+*.db export-ignore
+*.db-wal export-ignore
+*.db-shm export-ignore
+server/data/ export-ignore
+server/uploads/ export-ignore
+node_modules/ export-ignore
+dist/ export-ignore
+logs/ export-ignore

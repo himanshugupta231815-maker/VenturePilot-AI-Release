@@ -157,10 +157,22 @@ export function streamReportPdf(reportData, res) {
   body(`Risks: ${(reportData.businessOpportunity.risks || []).join("; ")}`);
   body(`Recommended Experiments: ${(reportData.businessOpportunity.experiments || []).join("; ")}`);
 
-  section("7. Evidence Ledger & Source Excerpts");
-  for (const ev of reportData.evidence) {
-    body(`• [${ev.status.toUpperCase()} | ${ev.type.toUpperCase()} | ${ev.confidence}%] ${ev.claim}`);
-    if (ev.excerpt) body(`  Excerpt: "${ev.excerpt.slice(0, 180)}..." (${ev.sourceUrl || ev.sourceName})`);
+  section("7. Evidence Ledger (Supported vs. Extracted vs. Contradicted)");
+  const supportedEv = reportData.evidence.filter((e) => ["claim_supported", "human_reviewed"].includes(e.status) && !e.challenged);
+  const extractedEv = reportData.evidence.filter((e) => ["retrieved", "source_reachable", "content_extracted"].includes(e.status) && !e.challenged);
+  const unverifiedOrContradicted = reportData.evidence.filter((e) => ["unverified", "contradicted"].includes(e.status) || e.challenged);
+
+  body(`Verified / Human-Reviewed Claims (${supportedEv.length}):`);
+  for (const ev of supportedEv) {
+    body(`• [${ev.status.toUpperCase()} | ${ev.confidence}%] ${ev.claim} (${ev.sourceUrl || ev.sourceName})`);
+  }
+  body(`Extracted Sources Requiring Claim Verification (${extractedEv.length}):`);
+  for (const ev of extractedEv) {
+    body(`• [${ev.status.toUpperCase()}] ${ev.claim} (${ev.sourceUrl || ev.sourceName})`);
+  }
+  body(`Unverified Assumptions & Challenged/Contradicted (${unverifiedOrContradicted.length}):`);
+  for (const ev of unverifiedOrContradicted) {
+    body(`• [${ev.challenged ? "CHALLENGED" : ev.status.toUpperCase()}] ${ev.claim}`);
   }
 
   section("8. Human-in-the-Loop Sign-off & Measured Execution");
