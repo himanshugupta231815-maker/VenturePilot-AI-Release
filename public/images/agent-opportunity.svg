@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" rx="24" fill="#e5a0fa"/>
+  <rect x="70" y="76" width="660" height="448" rx="24" fill="#ffffff"/>
+  <!-- Coordinator Node Graph -->
+  <rect x="300" y="118" width="200" height="84" rx="20" fill="#030f2e"/>
+  <rect x="336" y="146" width="128" height="12" rx="6" fill="#f8f47c"/>
+  <rect x="356" y="168" width="88" height="10" rx="5" fill="#ffffff"/>
+  <path d="M400 202v46M400 226H186v34M400 226h214v34" stroke="#030f2e" stroke-width="5" stroke-linecap="round"/>
+  <rect x="106" y="260" width="160" height="110" rx="18" fill="#529dff"/>
+  <rect x="320" y="260" width="160" height="110" rx="18" fill="#ff742e"/>
+  <rect x="534" y="260" width="160" height="110" rx="18" fill="#53c690"/>
+  <!-- Human Approval Gate -->
+  <rect x="210" y="404" width="380" height="76" rx="38" fill="#030f2e"/>
+  <circle cx="256" cy="442" r="22" fill="#53c690"/>
+  <path d="M246 442l7 7 13-14" stroke="#030f2e" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="296" y="434" width="254" height="16" rx="8" fill="#ffffff"/>
+</svg>

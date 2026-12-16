@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { BrowserRouter, Routes, Route, useLocation } from "react-router-dom";
 import Lenis from "lenis";
 import { CursorProvider } from "./components/CustomCursor";
+import { AuthProvider } from "./context/AuthContext";
 import { Preloader } from "./components/Preloader";
 import { Navbar } from "./components/Navbar";
 import { Footer } from "./components/Footer";
@@ -14,6 +15,7 @@ import { BlogPage } from "./pages/BlogPage";
 import { BlogDetailPage } from "./pages/BlogDetailPage";
 import { PlaygroundPage } from "./pages/PlaygroundPage";
 import { ContactPage } from "./pages/ContactPage";
+import { AuthPage } from "./pages/AuthPage";
 
 function AppShell() {
   const location = useLocation();
@@ -51,7 +53,8 @@ function AppShell() {
   const heroIntroDelay = isHomePage && playPreloader ? 2.4 : 0.05;
 
   return (
-    <CursorProvider>
+    <AuthProvider>
+      <CursorProvider>
       {isHomePage && playPreloader && <Preloader onComplete={handlePreloaderDone} />}
       <Navbar initialDelay={isHomePage && playPreloader ? 2.9 : 0} />
       <main>
@@ -65,11 +68,13 @@ function AppShell() {
           <Route path="/blog/:slug" element={<BlogDetailPage />} />
           <Route path="/playground" element={<PlaygroundPage />} />
           <Route path="/contact" element={<ContactPage />} />
+          <Route path="/auth" element={<AuthPage />} />
           <Route path="*" element={<HomePage heroDelay={0.05} />} />
         </Routes>
       </main>
       {!isContactPage && !isPlaygroundPage && <Footer />}
     </CursorProvider>
+    </AuthProvider>
   );
 }
 

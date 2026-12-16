@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" rx="24" fill="#529dff"/>
+  <circle cx="660" cy="120" r="140" fill="#030f2e" opacity="0.12"/>
+  <rect x="70" y="76" width="660" height="448" rx="24" fill="#ffffff"/>
+  <rect x="110" y="120" width="220" height="24" rx="12" fill="#030f2e"/>
+  <rect x="110" y="158" width="140" height="14" rx="7" fill="#9a9da6"/>
+  <rect x="520" y="116" width="170" height="36" rx="18" fill="#53c690"/>
+  <rect x="548" y="129" width="114" height="10" rx="5" fill="#133324"/>
+  <!-- Chart Bars -->
+  <rect x="110" y="340" width="64" height="130" rx="14" fill="#f1f2f3"/>
+  <rect x="194" y="290" width="64" height="180" rx="14" fill="#529dff"/>
+  <rect x="278" y="240" width="64" height="230" rx="14" fill="#030f2e"/>
+  <rect x="362" y="270" width="64" height="200" rx="14" fill="#53c690"/>
+  <rect x="446" y="210" width="64" height="260" rx="14" fill="#ff742e"/>
+  <!-- Evidence Card -->
+  <rect x="546" y="210" width="144" height="260" rx="18" fill="#030f2e"/>
+  <circle cx="618" cy="284" r="34" fill="#f8f47c"/>
+  <path d="M604 284l10 10 20-22" stroke="#030f2e" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="572" y="344" width="92" height="12" rx="6" fill="#ffffff"/>
+  <rect x="572" y="370" width="70" height="10" rx="5" fill="#529dff"/>
+  <rect x="572" y="410" width="92" height="32" rx="16" fill="#53c690"/>
+</svg>

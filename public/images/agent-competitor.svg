@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" rx="24" fill="#ff742e"/>
+  <circle cx="140" cy="490" r="130" fill="#030f2e" opacity="0.12"/>
+  <rect x="70" y="76" width="660" height="448" rx="24" fill="#ffffff"/>
+  <!-- 3 Competitor Matrix Columns -->
+  <rect x="106" y="120" width="186" height="360" rx="18" fill="#f1f2f3"/>
+  <rect x="307" y="120" width="186" height="360" rx="18" fill="#030f2e"/>
+  <rect x="508" y="120" width="186" height="360" rx="18" fill="#f1f2f3"/>
+  <circle cx="199" cy="176" r="24" fill="#529dff"/>
+  <circle cx="400" cy="176" r="24" fill="#f8f47c"/>
+  <circle cx="601" cy="176" r="24" fill="#e5a0fa"/>
+  <rect x="134" y="228" width="130" height="14" rx="7" fill="#030f2e"/>
+  <rect x="335" y="228" width="130" height="14" rx="7" fill="#ffffff"/>
+  <rect x="536" y="228" width="130" height="14" rx="7" fill="#030f2e"/>
+  <rect x="134" y="268" width="100" height="10" rx="5" fill="#9a9da6"/>
+  <rect x="335" y="268" width="110" height="10" rx="5" fill="#53c690"/>
+  <rect x="536" y="268" width="90" height="10" rx="5" fill="#9a9da6"/>
+  <rect x="335" y="388" width="130" height="48" rx="24" fill="#53c690"/>
+  <rect x="134" y="388" width="130" height="48" rx="24" fill="#ffffff"/>
+  <rect x="536" y="388" width="130" height="48" rx="24" fill="#ffffff"/>
+</svg>

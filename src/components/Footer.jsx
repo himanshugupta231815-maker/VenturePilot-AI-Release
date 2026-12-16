@@ -48,18 +48,12 @@ export function Footer() {
         </div>
 
         <h4 className="type-h4" style={{ color: "#ffffff" }}>
-          Lofty Lab
+          VenturePilot AI
         </h4>
 
-        <a
-          href="mailto:loftylab@email.com"
-          className="type-body"
-          style={{ color: "#596078", transition: "color 0.2s ease" }}
-          onMouseEnter={(e) => (e.currentTarget.style.color = "#ffffff")}
-          onMouseLeave={(e) => (e.currentTarget.style.color = "#596078")}
-        >
-          loftylab@email.com
-        </a>
+        <p className="type-body" style={{ color: "#9a9da6" }}>
+          Research smarter. Build with evidence.
+        </p>
 
         <div
           style={{

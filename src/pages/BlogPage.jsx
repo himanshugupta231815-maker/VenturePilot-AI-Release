@@ -6,10 +6,10 @@ import { CtaBanner } from "../components/CtaBanner";
 import { useCursor } from "../components/CustomCursor";
 
 const BLOG_LETTERS = [
-  { char: "B", bg: "#529dff", text: "#030f2e", tilt: -4 },
-  { char: "L", bg: "#ff742e", text: "#030f2e", tilt: 3 },
-  { char: "O", bg: "#f8f47c", text: "#030f2e", tilt: -2 },
-  { char: "G", bg: "#e5a0fa", text: "#030f2e", tilt: 4 },
+  { char: "I", bg: "#529dff", text: "#030f2e", tilt: -4 },
+  { char: "D", bg: "#ff742e", text: "#030f2e", tilt: 3 },
+  { char: "E", bg: "#f8f47c", text: "#030f2e", tilt: -2 },
+  { char: "A", bg: "#e5a0fa", text: "#030f2e", tilt: 4 },
 ];
 
 export function BlogPage() {

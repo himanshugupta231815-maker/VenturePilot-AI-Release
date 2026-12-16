@@ -7,20 +7,25 @@ const LOFTY_MASK_DATA_URI = `url("data:image/svg+xml,${encodeURIComponent(LOFTY_
 export function LoftyLogo({ width = 72, height = 31, color = "#030f2e" }) {
   return (
     <div
-      aria-label="Lofty Lab"
+      aria-label="VenturePilot AI"
       style={{
         width,
         height,
-        backgroundColor: color,
-        WebkitMaskImage: LOFTY_MASK_DATA_URI,
-        maskImage: LOFTY_MASK_DATA_URI,
-        WebkitMaskSize: "100% 100%",
-        maskSize: "100% 100%",
-        WebkitMaskRepeat: "no-repeat",
-        maskRepeat: "no-repeat",
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        color,
+        fontFamily: "var(--font-display)",
+        fontWeight: 700,
+        fontSize: Math.round(height * 0.72),
+        lineHeight: 1,
+        letterSpacing: "0.02em",
         flexShrink: 0,
+        userSelect: "none",
       }}
-    />
+    >
+      VP·AI
+    </div>
   );
 }
 

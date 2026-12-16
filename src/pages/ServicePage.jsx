@@ -62,7 +62,7 @@ export function ServicePage() {
               }}
             />
             <h1 className="type-h1" style={{ color: "#26132b" }}>
-              MARKETING THAT MOVES BUSINESS
+              AGENTS THAT PROVE BUSINESS
             </h1>
             <motion.img
               src={SERVICE_PAGE.smileySvg}
@@ -82,8 +82,8 @@ export function ServicePage() {
           </div>
 
           <p className="type-body" style={{ color: "#26132b", maxWidth: 680 }}>
-            We help ambitious brands reach the right people, turn attention into action, and build
-            momentum through strategic, performance-driven marketing
+            Five specialized AI agents coordinate live market research, competitor intelligence,
+            customer discovery, and viability experiments—gated by human approval.
           </p>
         </motion.div>
       </section>
@@ -101,15 +101,15 @@ export function ServicePage() {
           }}
         >
           <h2 className="type-h2" style={{ color: "#030f2e", maxWidth: 960 }}>
-            MORE THAN VISIBILITY. REAL IMPACT
+            MORE THAN A CHATBOT. REAL EVIDENCE
           </h2>
           <p className="type-body" style={{ color: "#596078", maxWidth: 680 }}>
-            Great marketing connects the right message with the right audience at the right moment.
-            We bring strategy, creativity, and data together to help businesses grow with purpose.
+            Generic AI chats invent market numbers and hide uncertainty. VenturePilot AI runs
+            live public API checks, verifies source URLs, and flags every unverified assumption.
           </p>
           <p className="type-body" style={{ color: "#596078", maxWidth: 680 }}>
-            From building awareness to driving conversions, every move is designed to take you
-            closer to your goals.
+            Every agent output enters a Human-in-the-Loop Review Center where founders edit,
+            challenge, and approve before finalizing.
           </p>
         </div>
       </section>
@@ -118,7 +118,7 @@ export function ServicePage() {
       <section className="page-wrapper" style={{ paddingBottom: 120 }}>
         <div className="section-container" style={{ display: "flex", flexDirection: "column", gap: 48 }}>
           <h2 className="type-h2" style={{ color: "#02091d", textAlign: "center" }}>
-            WHAT WE DO BEST.
+            THE 5 AI AGENTS &amp; ENGINE.
           </h2>
 
           <div className="service-6grid">

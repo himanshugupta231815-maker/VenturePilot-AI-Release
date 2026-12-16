@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600" fill="none">
+  <rect width="800" height="600" rx="24" fill="#53c690"/>
+  <rect x="70" y="76" width="660" height="448" rx="24" fill="#ffffff"/>
+  <!-- Left: Real Customer Interview Bubble -->
+  <rect x="108" y="124" width="276" height="164" rx="22" fill="#030f2e"/>
+  <circle cx="152" cy="170" r="20" fill="#53c690"/>
+  <rect x="188" y="158" width="160" height="12" rx="6" fill="#ffffff"/>
+  <rect x="188" y="180" width="110" height="10" rx="5" fill="#529dff"/>
+  <rect x="132" y="216" width="224" height="10" rx="5" fill="#f1f2f3"/>
+  <rect x="132" y="238" width="180" height="10" rx="5" fill="#f1f2f3"/>
+  <!-- Right: AI Assumption Flag -->
+  <rect x="416" y="124" width="276" height="164" rx="22" fill="#f8f47c"/>
+  <rect x="444" y="156" width="150" height="24" rx="12" fill="#3d3c00"/>
+  <rect x="444" y="198" width="220" height="12" rx="6" fill="#3d3c00" opacity="0.6"/>
+  <rect x="444" y="222" width="190" height="12" rx="6" fill="#3d3c00" opacity="0.6"/>
+  <!-- Bottom Interview Script Strip -->
+  <rect x="108" y="316" width="584" height="164" rx="22" fill="#f1f2f3"/>
+  <circle cx="156" cy="368" r="18" fill="#529dff"/>
+  <rect x="192" y="358" width="440" height="14" rx="7" fill="#030f2e"/>
+  <circle cx="156" cy="424" r="18" fill="#ff742e"/>
+  <rect x="192" y="414" width="380" height="14" rx="7" fill="#030f2e"/>
+</svg>

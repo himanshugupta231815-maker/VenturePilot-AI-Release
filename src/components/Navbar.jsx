@@ -114,7 +114,7 @@ export function Navbar({ initialDelay = 0 }) {
             gap: 16,
           }}
         >
-          <Link to="/" style={{ display: "inline-flex", alignItems: "center" }} aria-label="Lofty Lab Home">
+          <Link to="/" style={{ display: "inline-flex", alignItems: "center" }} aria-label="VenturePilot AI Home">
             <LoftyLogo width={72} height={31} color="#030f2e" />
           </Link>
 

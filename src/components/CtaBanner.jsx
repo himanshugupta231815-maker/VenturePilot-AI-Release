@@ -85,7 +85,7 @@ export function CtaBanner() {
         >
           <div style={{ display: "flex", flexDirection: "column", alignItems: "center", gap: 0 }}>
             <h2 className="type-h2" style={{ color: "#ffffff", margin: 0 }}>
-              READY TO BE
+              READY TO
             </h2>
             <motion.div
               style={{
@@ -121,7 +121,7 @@ export function CtaBanner() {
                   display: "inline-block",
                 }}
               >
-                FAMOUS?
+                VALIDATE?
               </span>
               <motion.img
                 src={CTA_BANNER.beCoolSvg}
@@ -149,7 +149,7 @@ export function CtaBanner() {
             style={{ marginTop: 12 }}
           >
             <RollingButton to="/contact" variant="primary">
-              Book a Strategy Call
+              Launch AI Research
             </RollingButton>
           </motion.div>
         </div>

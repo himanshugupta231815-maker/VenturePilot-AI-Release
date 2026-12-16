@@ -51,7 +51,7 @@ export function AboutPage() {
             maxWidth: 1180,
           }}
         >
-          CURIOUS, KIND, &amp; CONNECTED
+          EVIDENCE, JUDGMENT, &amp; RIGOR
         </motion.h1>
       </section>
 
@@ -68,12 +68,12 @@ export function AboutPage() {
             }}
           >
             <h2 className="type-h2" style={{ color: "#030f2e" }}>
-              WHO WE ARE
+              OUR MISSION
             </h2>
             <p className="type-body" style={{ color: "#596078", maxWidth: 680 }}>
-              We’re a team of mischief-makers and strategy nerds based in LA. Our mission? To make
-              brands unforgettable. We blend data, design, and a healthy dose of playfulness to
-              craft campaigns that captivate, delight, and connect.
+              VenturePilot AI helps startup founders validate ideas without hallucinated stats.
+              We combine 5 coordinated AI agents, live public source verification, and a mandatory
+              human-in-the-loop approval gate so founders stay the final decision-maker.
             </p>
           </div>
 

@@ -1,19 +1,75 @@
 import React, { useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
-import { MapPin, Phone, Mail, Send } from "lucide-react";
+import { Cpu, ShieldCheck, UserCheck, Send } from "lucide-react";
 import { CONTACT_PAGE } from "../data/siteData";
-import { SocialIconSvg } from "../components/SvgAssets";
+import { useAuth } from "../context/AuthContext";
 
 export function ContactPage() {
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [message, setMessage] = useState("");
-  const [submitted, setSubmitted] = useState(false);
+  const navigate = useNavigate();
+  const { user, authHeaders, login } = useAuth();
+  const [title, setTitle] = useState("");
+  const [category, setCategory] = useState("B2B SaaS");
+  const [geography, setGeography] = useState("Europe");
+  const [startupStage, setStartupStage] = useState("Idea");
+  const [targetMarket, setTargetMarket] = useState("");
+  const [businessModel, setBusinessModel] = useState("");
+  const [problemStatement, setProblemStatement] = useState("");
+  const [founderNotes, setFounderNotes] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
-  const handleSubmit = (e) => {
+  const handleDemoSignIn = async () => {
+    setError("");
+    try {
+      await login("founder@venturepilot.ai", "VenturePilot2026!");
+    } catch (err) {
+      setError(err.message);
+    }
+  };
+
+  const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!email.trim() || !message.trim()) return;
-    setSubmitted(true);
+    if (!user) {
+      setError("Please sign in first (or click Quick Demo Sign-In above) to save and launch your startup project.");
+      return;
+    }
+    if (!title.trim() || !targetMarket.trim() || !problemStatement.trim()) {
+      setError("Please fill in startup name, target market, and problem statement.");
+      return;
+    }
+
+    setSubmitting(true);
+    setError("");
+    try {
+      const res = await fetch("/api/projects", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          ...authHeaders(),
+        },
+        body: JSON.stringify({
+          title: title.trim(),
+          category: category.trim() || "B2B SaaS",
+          industry: category.trim() || "B2B SaaS",
+          geography: geography.trim() || "Global",
+          startup_stage: startupStage,
+          target_market: targetMarket.trim(),
+          business_model: businessModel.trim(),
+          problem_statement: problemStatement.trim(),
+          idea_summary: problemStatement.trim(),
+          founder_notes: founderNotes.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || "Failed to launch validation.");
+      }
+      navigate(`/works/${data.project.slug}`);
+    } catch (err) {
+      setError(err.message || "Network error launching agents.");
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -32,7 +88,7 @@ export function ContactPage() {
         className="section-container contact-split-grid"
         style={{
           display: "grid",
-          gridTemplateColumns: "1fr 1.1fr",
+          gridTemplateColumns: "1fr 1.15fr",
           gap: 16,
           alignItems: "stretch",
         }}
@@ -58,7 +114,7 @@ export function ContactPage() {
           }}
         >
           <span className="type-hand" style={{ color: "#f8f47c" }}>
-            say hi!
+            founder intake!
           </span>
 
           <h1 className="type-h2" style={{ color: "#f8f47c" }}>
@@ -99,7 +155,7 @@ export function ContactPage() {
                 display: "inline-block",
               }}
             >
-              GO VIRAL?
+              VALIDATE?
             </span>
 
             <motion.img
@@ -120,7 +176,7 @@ export function ContactPage() {
           </div>
         </motion.div>
 
-        {/* Right White Contact Card */}
+        {/* Right White Launch Card */}
         <motion.div
           initial={{ opacity: 0, x: 24 }}
           animate={{ opacity: 1, x: 0 }}
@@ -132,50 +188,67 @@ export function ContactPage() {
             display: "flex",
             flexDirection: "column",
             justifyContent: "space-between",
-            gap: 24,
+            gap: 20,
           }}
         >
           {/* Header Row */}
-          <div style={{ display: "flex", flexDirection: "column", gap: 18 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 16 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
               <h2 className="type-h4" style={{ color: "#030f2e" }}>
-                Contact Us
+                Launch Validation
               </h2>
-
-              <div style={{ display: "flex", gap: 8 }}>
-                {[
-                  { name: "Facebook", url: "https://www.facebook.com/" },
-                  { name: "Linkedin", url: "https://www.linkedin.com/" },
-                  { name: "Tiktok", url: "https://www.tiktok.com/" },
-                ].map((s) => (
-                  <a
-                    key={s.name}
-                    href={s.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    aria-label={s.name}
+              {user ? (
+                <Link
+                  to="/auth"
+                  className="type-small"
+                  style={{
+                    backgroundColor: "#53c690",
+                    color: "#133324",
+                    padding: "6px 12px",
+                    borderRadius: 999,
+                    fontWeight: 700,
+                  }}
+                >
+                  {user.name}
+                </Link>
+              ) : (
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <button
+                    type="button"
+                    onClick={handleDemoSignIn}
+                    className="type-small"
                     style={{
-                      width: 40,
-                      height: 40,
-                      borderRadius: "50%",
-                      border: "1px solid #d3d5d9",
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "center",
-                      color: "#030f2e",
-                      transition: "background-color 0.2s ease",
+                      backgroundColor: "#f8f47c",
+                      color: "#3d3c00",
+                      padding: "6px 12px",
+                      borderRadius: 999,
+                      fontWeight: 700,
+                      cursor: "pointer",
                     }}
                   >
-                    <SocialIconSvg name={s.name} size={18} color="#030f2e" />
-                  </a>
-                ))}
-              </div>
+                    Quick Demo Sign-In
+                  </button>
+                  <Link
+                    to="/auth"
+                    className="type-small"
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      padding: "6px 12px",
+                      borderRadius: 999,
+                      fontWeight: 700,
+                    }}
+                  >
+                    Sign In / Up
+                  </Link>
+                </div>
+              )}
             </div>
 
             <div style={{ height: 2, width: "100%", backgroundColor: "#ff742e", borderRadius: 2 }} />
           </div>
 
-          {/* 3 Contact Rows */}
+          {/* 3 Pipeline Highlights */}
           <div className="contact-info-rows">
             <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
               <div
@@ -191,19 +264,19 @@ export function ContactPage() {
                   flexShrink: 0,
                 }}
               >
-                <MapPin size={20} />
+                <Cpu size={20} />
               </div>
               <div>
                 <div className="type-small" style={{ color: "#596078" }}>
-                  Office
+                  Orchestration
                 </div>
-                <div className="type-body" style={{ color: "#030f2e", fontSize: 17 }}>
-                  742 Maple Drive, Los Angeles, CA.
+                <div className="type-body" style={{ color: "#030f2e", fontSize: 16 }}>
+                  Market, Competitor, Customer &amp; Opportunity Agents
                 </div>
               </div>
             </div>
 
-            <a href="tel:(310) 555-0147" style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
               <div
                 style={{
                   width: 44,
@@ -217,19 +290,19 @@ export function ContactPage() {
                   flexShrink: 0,
                 }}
               >
-                <Phone size={20} />
+                <ShieldCheck size={20} />
               </div>
               <div>
                 <div className="type-small" style={{ color: "#596078" }}>
-                  Phone
+                  Evidence Policy
                 </div>
-                <div className="type-body" style={{ color: "#030f2e", fontSize: 17 }}>
-                  (310) 555-0147
+                <div className="type-body" style={{ color: "#030f2e", fontSize: 16 }}>
+                  Live source URL verification &amp; unverified claim flags
                 </div>
               </div>
-            </a>
+            </div>
 
-            <a href="mailto:loftylab@support.com" style={{ display: "flex", alignItems: "center", gap: 14 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
               <div
                 style={{
                   width: 44,
@@ -243,191 +316,286 @@ export function ContactPage() {
                   flexShrink: 0,
                 }}
               >
-                <Mail size={20} />
+                <UserCheck size={20} />
               </div>
               <div>
                 <div className="type-small" style={{ color: "#596078" }}>
-                  Email
+                  Human Judgment
                 </div>
-                <div className="type-body" style={{ color: "#030f2e", fontSize: 17 }}>
-                  loftylab@support.com
+                <div className="type-body" style={{ color: "#030f2e", fontSize: 16 }}>
+                  Mandatory founder approval before finalizing report
                 </div>
               </div>
-            </a>
+            </div>
           </div>
 
-          {/* Form + Tall Vertical Blue Submit Button */}
-          {submitted ? (
-            <motion.div
-              initial={{ opacity: 0, scale: 0.96 }}
-              animate={{ opacity: 1, scale: 1 }}
+          {error && (
+            <div
+              className="type-small"
               style={{
-                backgroundColor: "#53c690",
-                color: "#133324",
-                borderRadius: 20,
-                padding: 32,
-                textAlign: "center",
-                display: "flex",
-                flexDirection: "column",
-                gap: 10,
+                backgroundColor: "#ff7373",
+                color: "#331313",
+                padding: "10px 14px",
+                borderRadius: 12,
+                fontWeight: 600,
               }}
             >
-              <h3 className="type-h4" style={{ color: "#133324" }}>
-                Message Received!
-              </h3>
-              <p className="type-body" style={{ color: "#133324" }}>
-                Thanks for reaching out — our LA crew will hit you back shortly.
-              </p>
-              <button
-                type="button"
-                onClick={() => {
-                  setSubmitted(false);
-                  setName("");
-                  setEmail("");
-                  setMessage("");
-                }}
-                className="type-nav"
-                style={{
-                  marginTop: 8,
-                  alignSelf: "center",
-                  padding: "10px 20px",
-                  borderRadius: 999,
-                  backgroundColor: "#ffffff",
-                  color: "#030f2e",
-                }}
-              >
-                Send another
-              </button>
-            </motion.div>
-          ) : (
-            <form
-              onSubmit={handleSubmit}
-              className="contact-form-grid"
-              style={{
-                display: "grid",
-                gridTemplateColumns: "1fr 84px",
-                gap: 12,
-                alignItems: "stretch",
-              }}
-            >
-              <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
-                <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {error}
+            </div>
+          )}
+
+          {/* Startup Idea Form + Tall Vertical Blue Submit Button */}
+          <form
+            onSubmit={handleSubmit}
+            className="contact-form-grid"
+            style={{
+              display: "grid",
+              gridTemplateColumns: "1fr 84px",
+              gap: 12,
+              alignItems: "stretch",
+            }}
+          >
+            <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
-                    Name
+                    Startup Name *
                   </span>
                   <input
                     type="text"
-                    name="Name"
-                    autoComplete="name"
-                    value={name}
-                    onChange={(e) => setName(e.target.value)}
-                    placeholder="Johnny Huynh"
+                    required
+                    value={title}
+                    onChange={(e) => setTitle(e.target.value)}
+                    placeholder="e.g. ColdChain Guard"
                     style={{
                       backgroundColor: "#f1f2f3",
                       color: "#030f2e",
                       border: "none",
                       borderRadius: 12,
-                      padding: "14px 16px",
+                      padding: "12px 14px",
                       fontFamily: "var(--font-sans)",
-                      fontSize: 16,
+                      fontSize: 15,
                       outline: "none",
                     }}
                   />
                 </label>
 
-                <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
-                    Email
+                    Category
                   </span>
                   <input
-                    type="email"
-                    name="Email"
-                    autoComplete="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="mail@gmail.com"
+                    type="text"
+                    value={category}
+                    onChange={(e) => setCategory(e.target.value)}
+                    placeholder="e.g. HealthTech / FinTech"
                     style={{
                       backgroundColor: "#f1f2f3",
                       color: "#030f2e",
                       border: "none",
                       borderRadius: 12,
-                      padding: "14px 16px",
+                      padding: "12px 14px",
                       fontFamily: "var(--font-sans)",
-                      fontSize: 16,
-                      outline: "none",
-                    }}
-                  />
-                </label>
-
-                <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
-                    Message
-                  </span>
-                  <textarea
-                    name="Message"
-                    required
-                    value={message}
-                    onChange={(e) => setMessage(e.target.value)}
-                    placeholder="Tell me a story, or project idea..."
-                    style={{
-                      backgroundColor: "#f1f2f3",
-                      color: "#030f2e",
-                      border: "none",
-                      borderRadius: 12,
-                      padding: "14px 16px",
-                      height: 100,
-                      resize: "vertical",
-                      fontFamily: "var(--font-sans)",
-                      fontSize: 16,
+                      fontSize: 15,
                       outline: "none",
                     }}
                   />
                 </label>
               </div>
 
-              <motion.button
-                type="submit"
-                aria-label="Send Message"
-                whileHover={{ scale: 1.03, y: -2 }}
-                whileTap={{ scale: 0.97 }}
-                style={{
-                  backgroundColor: "#529dff",
-                  color: "#030f2e",
-                  border: "1.6px solid #030f2e",
-                  borderRadius: 16,
-                  display: "flex",
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Send size={24} />
-              </motion.button>
-            </form>
-          )}
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
+                    Geography
+                  </span>
+                  <input
+                    type="text"
+                    value={geography}
+                    onChange={(e) => setGeography(e.target.value)}
+                    placeholder="e.g. Europe / North America"
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      border: "none",
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      fontFamily: "var(--font-sans)",
+                      fontSize: 15,
+                      outline: "none",
+                    }}
+                  />
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
+                    Startup Stage
+                  </span>
+                  <select
+                    value={startupStage}
+                    onChange={(e) => setStartupStage(e.target.value)}
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      border: "none",
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      fontFamily: "var(--font-sans)",
+                      fontSize: 15,
+                      outline: "none",
+                    }}
+                  >
+                    <option value="Idea">Idea</option>
+                    <option value="Prototype">Prototype</option>
+                    <option value="MVP / Pilot">MVP / Pilot</option>
+                    <option value="Early Revenue">Early Revenue</option>
+                  </select>
+                </label>
+              </div>
+
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
+                    Target Market / Customers *
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={targetMarket}
+                    onChange={(e) => setTargetMarket(e.target.value)}
+                    placeholder="e.g. Independent pharmacies"
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      border: "none",
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      fontFamily: "var(--font-sans)",
+                      fontSize: 15,
+                      outline: "none",
+                    }}
+                  />
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                  <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
+                    Business Model
+                  </span>
+                  <input
+                    type="text"
+                    value={businessModel}
+                    onChange={(e) => setBusinessModel(e.target.value)}
+                    placeholder="e.g. EUR 49/mo B2B SaaS"
+                    style={{
+                      backgroundColor: "#f1f2f3",
+                      color: "#030f2e",
+                      border: "none",
+                      borderRadius: 12,
+                      padding: "12px 14px",
+                      fontFamily: "var(--font-sans)",
+                      fontSize: 15,
+                      outline: "none",
+                    }}
+                  />
+                </label>
+              </div>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
+                  Problem Statement &amp; Idea *
+                </span>
+                <textarea
+                  required
+                  rows={3}
+                  value={problemStatement}
+                  onChange={(e) => setProblemStatement(e.target.value)}
+                  placeholder="Describe the customer problem and your proposed solution..."
+                  style={{
+                    backgroundColor: "#f1f2f3",
+                    color: "#030f2e",
+                    border: "none",
+                    borderRadius: 12,
+                    padding: "12px 14px",
+                    fontFamily: "var(--font-sans)",
+                    fontSize: 15,
+                    resize: "vertical",
+                    outline: "none",
+                  }}
+                />
+              </label>
+
+              <label style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <span className="type-small" style={{ color: "#596078", fontWeight: 600 }}>
+                  Optional Founder Notes / Known Competitors
+                </span>
+                <input
+                  type="text"
+                  value={founderNotes}
+                  onChange={(e) => setFounderNotes(e.target.value)}
+                  placeholder="e.g. Interviewed 3 clinics; currently using paper logs"
+                  style={{
+                    backgroundColor: "#f1f2f3",
+                    color: "#030f2e",
+                    border: "none",
+                    borderRadius: 12,
+                    padding: "12px 14px",
+                    fontFamily: "var(--font-sans)",
+                    fontSize: 15,
+                    outline: "none",
+                  }}
+                />
+              </label>
+            </div>
+
+            <motion.button
+              type="submit"
+              disabled={submitting}
+              whileHover={{ scale: submitting ? 1 : 1.03 }}
+              whileTap={{ scale: submitting ? 1 : 0.97 }}
+              aria-label="Launch Multi-Agent Research"
+              style={{
+                backgroundColor: "#529dff",
+                color: "#030f2e",
+                borderRadius: 16,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 6,
+                cursor: submitting ? "wait" : "pointer",
+                opacity: submitting ? 0.7 : 1,
+                fontFamily: "var(--font-sans)",
+                fontWeight: 700,
+                fontSize: 13,
+              }}
+            >
+              <Send size={22} />
+              <span>{submitting ? "Running" : "Launch"}</span>
+            </motion.button>
+          </form>
         </motion.div>
       </div>
 
       <style>{`
         .contact-info-rows {
-          display: grid;
-          grid-template-columns: repeat(3, 1fr);
-          gap: 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 12px;
         }
-        @media (max-width: 1024px) {
+        @media (max-width: 960px) {
           .contact-split-grid {
             grid-template-columns: 1fr !important;
-          }
-        }
-        @media (max-width: 809.98px) {
-          .contact-info-rows {
-            grid-template-columns: 1fr;
           }
           .contact-flank-sticker {
             display: none !important;
           }
+        }
+        @media (max-width: 600px) {
           .contact-form-grid {
             grid-template-columns: 1fr !important;
+          }
+          .contact-form-grid button[type="submit"] {
+            height: 54px;
+            flex-direction: row;
           }
         }
       `}</style>

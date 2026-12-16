@@ -4,11 +4,9 @@ import { motion, useScroll, useTransform, useSpring } from "framer-motion";
 import {
   HERO_MEDIA,
   ABOUT_HOME,
-  WORKS_PROJECTS,
   HOME_SERVICES,
   SUPERPOWERS,
   HOME_PROCESS,
-  TRUSTED_BRANDS,
   WHY_US_CARDS,
   METRICS,
   TESTIMONIALS,
@@ -513,13 +511,54 @@ function TestimonialRow({ t }) {
 }
 
 export function HomePage({ heroDelay = 0.05 }) {
-  const homeWorks = WORKS_PROJECTS.slice(0, 4);
+  const [liveProjects, setLiveProjects] = useState([]);
+  const [liveAnalytics, setLiveAnalytics] = useState(null);
+
+  useEffect(() => {
+    fetch("/api/projects")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.projects?.length) setLiveProjects(d.projects);
+      })
+      .catch(() => {});
+    fetch("/api/analytics")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d) setLiveAnalytics(d);
+      })
+      .catch(() => {});
+  }, []);
+
+  const homeWorks = [
+    {
+      slug: liveProjects[0]?.slug || "coldchain-ai-pharma-telemetry",
+      title: "Market Research Agent",
+      category: "Market Intelligence & Trends",
+      type: "image",
+      media: "/images/agent-market.svg",
+    },
+    {
+      slug: liveProjects[1]?.slug || "grantpilot-eu-sme-copilot",
+      title: "Competitor Intelligence Agent",
+      category: "Competitive Positioning & Gaps",
+      type: "image",
+      media: "/images/agent-competitor.svg",
+    },
+  ];
+
+  const displayMetrics = liveAnalytics
+    ? [
+        { value: `${liveAnalytics.avgMeasuredSec}s`, label: "Measured AI run", bg: "#53c690", text: "#133324" },
+        { value: `${liveAnalytics.manualBaselineHours}h`, label: "Est. manual baseline", bg: "#ff742e", text: "#331608" },
+        { value: `${liveAnalytics.verifiedEvidence}/${liveAnalytics.totalEvidence}`, label: "Verified sources", bg: "#e5a0fa", text: "#26132b" },
+      ]
+    : METRICS;
+
   const allChips = [...SUPERPOWERS.row1, ...SUPERPOWERS.row2];
 
   // Scroll refs for scroll-linked transforms
   const heroAboutWrapRef = useRef(null);
   const teamPhotoRef = useRef(null);
-  const superpowersPhotoRef = useRef(null);
   const whyUsWrapRef = useRef(null);
 
   const serviceRef0 = useRef(null);
@@ -546,24 +585,6 @@ export function HomePage({ heroDelay = 0.05 }) {
   const teamSmooth = useSpring(teamScroll, { stiffness: 500, damping: 60 });
   const teamOuterScale = useTransform(teamSmooth, [0, 1], [0.7, 1]);
   const teamInnerScale = useTransform(teamSmooth, [0, 1], [1.3, 1]);
-
-  // Superpowers photo scroll-linked zoom (outer 0.7->1, inner 1.3 y:50 -> 1 y:0)
-  const { scrollYProgress: superScroll } = useScroll({
-    target: superpowersPhotoRef,
-    offset: ["start end", "center center"],
-  });
-  const superSmooth = useSpring(superScroll, { stiffness: 500, damping: 60 });
-  const superOuterScale = useTransform(superSmooth, [0, 1], [0.7, 1]);
-  const superInnerScale = useTransform(superSmooth, [0, 1], [1.3, 1]);
-  const superInnerY = useTransform(superSmooth, [0, 1], [50, 0]);
-
-  // Trusted By sticky scale-down as Why Us cloud covers it
-  const { scrollYProgress: trustedScroll } = useScroll({
-    target: whyUsWrapRef,
-    offset: ["start end", "start start"],
-  });
-  const trustedSmooth = useSpring(trustedScroll, { stiffness: 500, damping: 60 });
-  const trustedScale = useTransform(trustedSmooth, [0, 1], [1, 0.8]);
 
   return (
     <div style={{ backgroundColor: "#ffffff", position: "relative", overflowX: "clip" }}>
@@ -626,7 +647,7 @@ export function HomePage({ heroDelay = 0.05 }) {
             }}
           >
             <h1 className="type-h1" style={{ color: "#030f2e", margin: 0 }}>
-              <AnimatedHeroLine text="WE CREATE" startDelay={heroDelay} baseIndex={0} />
+              <AnimatedHeroLine text="VALIDATE" startDelay={heroDelay} baseIndex={0} />
             </h1>
 
             {/* Line 2 with rocking Eye & Rainbow stickers */}
@@ -663,7 +684,7 @@ export function HomePage({ heroDelay = 0.05 }) {
                 }}
               />
               <span className="type-h1" style={{ color: "#030f2e" }}>
-                <AnimatedHeroLine text="CONTENT PEOPLE" startDelay={heroDelay} baseIndex={9} />
+                <AnimatedHeroLine text="IDEAS FOUNDERS" startDelay={heroDelay} baseIndex={9} />
               </span>
               <motion.img
                 src={HERO_MEDIA.rainbowSticker}
@@ -703,7 +724,7 @@ export function HomePage({ heroDelay = 0.05 }) {
               }}
             >
               <span className="type-h1" style={{ color: "#ff742e" }}>
-                <AnimatedHeroLine text="CRAVE" startDelay={heroDelay} color="#ff742e" baseIndex={23} />
+                <AnimatedHeroLine text="PROVE" startDelay={heroDelay} color="#ff742e" baseIndex={23} />
               </span>
               <motion.div
                 initial={{ opacity: 0, scale: 0.7, x: -50 }}
@@ -723,12 +744,9 @@ export function HomePage({ heroDelay = 0.05 }) {
                   flexShrink: 0,
                 }}
               >
-                <video
-                  src={HERO_MEDIA.reelVideo}
-                  autoPlay
-                  loop
-                  muted
-                  playsInline
+                <img
+                  src={HERO_MEDIA.heroDashboard}
+                  alt="VenturePilot AI startup founder research dashboard"
                   style={{ width: "100%", height: "100%", objectFit: "cover" }}
                 />
               </motion.div>
@@ -741,7 +759,7 @@ export function HomePage({ heroDelay = 0.05 }) {
               style={{ marginTop: 12 }}
             >
               <RollingButton to="/contact" variant="primary">
-                Contact Us
+                Launch Validation
               </RollingButton>
             </motion.div>
           </motion.div>
@@ -792,7 +810,7 @@ export function HomePage({ heroDelay = 0.05 }) {
               className="type-h3"
               style={{ color: "#02091d", maxWidth: 1080 }}
             >
-              An LA social media agency{" "}
+              An AI startup validation platform{" "}
               <motion.img
                 src={ABOUT_HOME.rainbowSvg}
                 alt=""
@@ -806,7 +824,7 @@ export function HomePage({ heroDelay = 0.05 }) {
                   margin: "0 4px",
                 }}
               />{" "}
-              turning brands into the ones everyone's talking about. Think of us{" "}
+              turning raw founder ideas into evidence-backed decisions. Think of us{" "}
               <motion.img
                 src={ABOUT_HOME.ninetiesSvg}
                 alt=""
@@ -820,7 +838,7 @@ export function HomePage({ heroDelay = 0.05 }) {
                   margin: "0 4px",
                 }}
               />{" "}
-              as your hype team, content factory, and strategy brain in one{" "}
+              as your market researcher, competitor scout, and human-gated{" "}
               <motion.img
                 src={ABOUT_HOME.heartSvg}
                 alt=""
@@ -834,7 +852,7 @@ export function HomePage({ heroDelay = 0.05 }) {
                   margin: "0 4px",
                 }}
               />{" "}
-              sleek package.
+              copilot.
             </motion.h3>
 
             <motion.div
@@ -873,7 +891,7 @@ export function HomePage({ heroDelay = 0.05 }) {
               >
                 <img
                   src={ABOUT_HOME.teamPhoto}
-                  alt="Lofty Lab Creative Team"
+                  alt="Founders collaborating with VenturePilot AI"
                   style={{ width: "100%", height: "100%", objectFit: "cover" }}
                 />
               </motion.div>
@@ -899,7 +917,7 @@ export function HomePage({ heroDelay = 0.05 }) {
                   whiteSpace: "nowrap",
                 }}
               >
-                here's our team
+                founders + AI
               </motion.div>
 
               {/* Pill 2: top: 179px, left: 86%, rotate: 14deg, border-radius: 32px 8px */}
@@ -923,7 +941,7 @@ export function HomePage({ heroDelay = 0.05 }) {
                   whiteSpace: "nowrap",
                 }}
               >
-                let's say hi!
+                evidence first!
               </motion.div>
             </motion.div>
           </div>
@@ -948,10 +966,10 @@ export function HomePage({ heroDelay = 0.05 }) {
               }}
             >
               <h2 className="type-h2" style={{ color: "#02091d" }}>
-                OUR WORKS
+                OUR VENTURES
               </h2>
               <RollingButton to="/works" variant="outline">
-                See All Works
+                See All Ventures
               </RollingButton>
             </div>
 
@@ -970,7 +988,7 @@ export function HomePage({ heroDelay = 0.05 }) {
         >
           <div className="section-container" style={{ display: "flex", flexDirection: "column", gap: 56 }}>
             <h2 className="type-h2" style={{ color: "#02091d", textAlign: "center" }}>
-              OUR SERVICES
+              OUR AI AGENTS
             </h2>
 
             <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
@@ -1009,98 +1027,6 @@ export function HomePage({ heroDelay = 0.05 }) {
             <h2 className="type-h2" style={{ color: "#02091d", textAlign: "center" }}>
               OUR SUPERPOWERS
             </h2>
-
-            {/* Center Cloud-Masked Photo + Rocking Flanking Stickers */}
-            <div
-              style={{
-                position: "relative",
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                width: "100%",
-                maxWidth: 960,
-              }}
-            >
-              <motion.img
-                src={HERO_MEDIA.eyeSticker}
-                alt=""
-                className="superpower-flank-sticker"
-                initial={{ opacity: 0, scale: 0, rotate: 21 }}
-                whileInView={{ opacity: 1, scale: 1, rotate: [0, 18, 0] }}
-                viewport={{ once: true, amount: 0.4 }}
-                transition={{
-                  opacity: { duration: 0.4 },
-                  scale: { duration: 1.2, ease: [0, 1.52, 0.59, 1.14] },
-                  rotate: { delay: 0.6, duration: 2, repeat: Infinity, ease: "easeInOut" },
-                }}
-                style={{
-                  position: "absolute",
-                  left: 16,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  width: 96,
-                  height: 96,
-                  objectFit: "contain",
-                  zIndex: 3,
-                }}
-              />
-
-              <motion.div
-                ref={superpowersPhotoRef}
-                style={{
-                  scale: superOuterScale,
-                  width: "100%",
-                  maxWidth: 720,
-                  willChange: "transform",
-                }}
-              >
-                <div
-                  className="superpowers-cloud-mask"
-                  style={{
-                    width: "100%",
-                    aspectRatio: "1.75439 / 1",
-                    overflow: "hidden",
-                  }}
-                >
-                  <motion.img
-                    src={SUPERPOWERS.photo}
-                    alt="Lofty Lab Creative Team Superpowers"
-                    style={{
-                      scale: superInnerScale,
-                      y: superInnerY,
-                      width: "100%",
-                      height: "100%",
-                      objectFit: "cover",
-                      willChange: "transform",
-                    }}
-                  />
-                </div>
-              </motion.div>
-
-              <motion.img
-                src={HERO_MEDIA.rainbowSticker}
-                alt=""
-                className="superpower-flank-sticker"
-                initial={{ opacity: 0, scale: 0, rotate: 21 }}
-                whileInView={{ opacity: 1, scale: 1, rotate: [0, 18, 0] }}
-                viewport={{ once: true, amount: 0.4 }}
-                transition={{
-                  opacity: { duration: 0.4 },
-                  scale: { delay: 0.15, duration: 1.2, ease: [0, 1.52, 0.59, 1.14] },
-                  rotate: { delay: 0.75, duration: 2, repeat: Infinity, ease: "easeInOut" },
-                }}
-                style={{
-                  position: "absolute",
-                  right: 16,
-                  top: "50%",
-                  transform: "translateY(-50%)",
-                  width: 104,
-                  height: 96,
-                  objectFit: "contain",
-                  zIndex: 3,
-                }}
-              />
-            </div>
 
             {/* Single-Row Continuous Edge-Faded Marquee with Alternating Vertical Bob */}
             <div
@@ -1210,88 +1136,10 @@ export function HomePage({ heroDelay = 0.05 }) {
           </div>
         </section>
 
-        {/* 7. TRUSTED BY (STICKY + SCALE DOWN) + WHY US (BLUE CLOUD OVERLAY) */}
+        {/* 7. WHY US (BLUE CLOUD OVERLAY) */}
         <div style={{ position: "relative", backgroundColor: "#ffffff" }}>
-          <section
-            className="page-wrapper trusted-sticky-section"
-            style={{
-              position: "sticky",
-              top: 0,
-              backgroundColor: "#ffffff",
-              paddingTop: 180,
-              paddingBottom: 240,
-              zIndex: 1,
-              overflowX: "clip",
-            }}
-          >
-            <motion.div
-              className="section-container trusted-row"
-              style={{
-                scale: trustedScale,
-                display: "grid",
-                gridTemplateColumns: "auto 1fr",
-                alignItems: "center",
-                gap: 32,
-                willChange: "transform",
-              }}
-            >
-              <h2 className="type-h2" style={{ color: "#02091d", whiteSpace: "nowrap" }}>
-                TRUSTED BY
-              </h2>
-
-              <div
-                style={{
-                  overflow: "hidden",
-                  width: "100%",
-                  WebkitMaskImage: "linear-gradient(90deg, rgba(0,0,0,0) 0%, #000 10%, #000 90%, rgba(0,0,0,0) 100%)",
-                  maskImage: "linear-gradient(90deg, rgba(0,0,0,0) 0%, #000 10%, #000 90%, rgba(0,0,0,0) 100%)",
-                }}
-              >
-                <div className="marquee-track-left" style={{ alignItems: "center" }}>
-                  {[...TRUSTED_BRANDS, ...TRUSTED_BRANDS, ...TRUSTED_BRANDS].map((brand, idx) => (
-                    <motion.div
-                      key={`${brand.name}-${idx}`}
-                      whileHover={{ scale: 1.08, rotate: 4 }}
-                      style={{
-                        display: "flex",
-                        flexDirection: "column",
-                        alignItems: "center",
-                        gap: 12,
-                        marginRight: 28,
-                        flexShrink: 0,
-                      }}
-                    >
-                      <div
-                        style={{
-                          width: 90,
-                          height: 90,
-                          borderRadius: "50%",
-                          border: `3px solid ${brand.border}`,
-                          display: "flex",
-                          alignItems: "center",
-                          justifyContent: "center",
-                          padding: 18,
-                          backgroundColor: "#ffffff",
-                        }}
-                      >
-                        <img
-                          src={brand.logo}
-                          alt={brand.name}
-                          style={{ maxWidth: "100%", maxHeight: "100%", objectFit: "contain" }}
-                        />
-                      </div>
-                      <span className="type-body" style={{ color: "#02091d", fontSize: 18 }}>
-                        {brand.name}
-                      </span>
-                    </motion.div>
-                  ))}
-                </div>
-              </div>
-            </motion.div>
-          </section>
-
           {/* Blue Scalloped Why Us Overlay */}
-          <div ref={whyUsWrapRef} style={{ position: "relative", zIndex: 2, marginTop: -120 }}>
+          <div ref={whyUsWrapRef} style={{ position: "relative", zIndex: 2, marginTop: 40 }}>
             <CloudScallopDivider color="#529dff" direction="up" showBorder={true} />
 
             <section
@@ -1403,15 +1251,15 @@ export function HomePage({ heroDelay = 0.05 }) {
                 <LoftyLogo width={42} height={18} color="#ffffff" />
               </div>
               <h4 className="type-h4" style={{ color: "#02091d" }}>
-                LOFTY LAB
+                VENTUREPILOT AI
               </h4>
               <span className="type-body" style={{ color: "#9a9da6" }}>
-                (SINCE 2025)
+                (HETIC 2026)
               </span>
             </motion.div>
 
             <div className="process-3col">
-              {METRICS.map((m) => (
+              {displayMetrics.map((m) => (
                 <ScrollScaleCard key={m.label}>
                   <motion.div
                     whileHover={{ scale: 1.02 }}
@@ -1455,7 +1303,7 @@ export function HomePage({ heroDelay = 0.05 }) {
               className="type-h2"
               style={{ color: "#02091d", textAlign: "center", maxWidth: 850 }}
             >
-              DON'T JUST TAKE OUR WORDS FOR IT
+              AGENTS BUILT FOR REAL FOUNDERS
             </h2>
 
             <div

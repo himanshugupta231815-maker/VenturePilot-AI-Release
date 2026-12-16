@@ -1,17 +1,61 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { motion } from "framer-motion";
 import { PLAYGROUND_DATA } from "../data/siteData";
 
 export function PlaygroundPage() {
+  const [analytics, setAnalytics] = useState(null);
+
+  useEffect(() => {
+    fetch("/api/analytics")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => setAnalytics(d))
+      .catch(() => {});
+  }, []);
+
   return (
     <div style={{ backgroundColor: "#ffffff", paddingTop: 148, paddingBottom: 180 }}>
       <section className="page-wrapper">
-        <div className="section-container" style={{ display: "flex", flexDirection: "column", gap: 96 }}>
+        <div className="section-container" style={{ display: "flex", flexDirection: "column", gap: 72 }}>
+          {/* Live Time-Saving & Frugality Telemetry */}
+          {analytics && (
+            <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+              <h1 className="type-h2" style={{ color: "#02091d" }}>
+                EVIDENCE LAB
+              </h1>
+              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: 14 }}>
+                <div style={{ backgroundColor: "#53c690", color: "#133324", borderRadius: 24, padding: 28 }}>
+                  <div className="type-h4">{analytics.avgMeasuredSec}s</div>
+                  <div className="type-small" style={{ fontWeight: 700, marginTop: 4 }}>Measured Avg Agent Run</div>
+                </div>
+                <div style={{ backgroundColor: "#ff742e", color: "#331608", borderRadius: 24, padding: 28 }}>
+                  <div className="type-h4">{analytics.manualBaselineHours}h</div>
+                  <div className="type-small" style={{ fontWeight: 700, marginTop: 4 }}>Est. Manual Baseline Total</div>
+                </div>
+                <div style={{ backgroundColor: "#529dff", color: "#030f2e", borderRadius: 24, padding: 28 }}>
+                  <div className="type-h4">{analytics.verifiedEvidence} / {analytics.totalEvidence}</div>
+                  <div className="type-small" style={{ fontWeight: 700, marginTop: 4 }}>Verified Evidence Claims</div>
+                </div>
+                <div style={{ backgroundColor: "#e5a0fa", color: "#26132b", borderRadius: 24, padding: 28 }}>
+                  <div className="type-h4">{analytics.approvedCount} / {analytics.totalProjects}</div>
+                  <div className="type-small" style={{ fontWeight: 700, marginTop: 4 }}>Human-Approved Ventures</div>
+                </div>
+              </div>
+              <div style={{ backgroundColor: "#030f2e", color: "#ffffff", borderRadius: 20, padding: 20, display: "flex", flexDirection: "column", gap: 6 }}>
+                <div className="type-small" style={{ fontFamily: "var(--font-mono)", color: "#f8f47c" }}>
+                  Active Model: {analytics.activeModel?.provider} / {analytics.activeModel?.model} (Zero Paid Runtime APIs)
+                </div>
+                <div className="type-small" style={{ color: "#f1f2f3" }}>
+                  {analytics.methodologyNote}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* (2026) Section */}
           <div style={{ display: "flex", flexDirection: "column", gap: 28 }}>
-            <h1 className="type-h4" style={{ color: "#030f2e" }}>
+            <h2 className="type-h4" style={{ color: "#030f2e" }}>
               (2026)
-            </h1>
+            </h2>
 
             <div className="playground-3col">
               {PLAYGROUND_DATA.year2026.map((item, idx) => (
