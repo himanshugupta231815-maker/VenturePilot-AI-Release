@@ -897,8 +897,15 @@ app.use((err, req, res, _next) => {
 
 const siteIndexPath = path.resolve(process.cwd(), "public", "site", "index.html");
 if (fs.existsSync(siteIndexPath)) {
+  const publicPath = path.resolve(process.cwd(), "public");
+  const sitePath = path.dirname(siteIndexPath);
+
+  // Vercel bundles public/site into the Express Function (see includeFiles in
+  // vercel.json), so serve those assets through Express there as well.
+  app.use("/site", express.static(sitePath));
+
   if (!process.env.VERCEL) {
-    app.use(express.static(path.resolve(process.cwd(), "public")));
+    app.use(express.static(publicPath));
   }
   app.get("/{*splat}", (req, res, next) => {
     if (req.path.startsWith("/api")) return next();
