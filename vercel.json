@@ -5,10 +5,7 @@
   "functions": {
     "index.js": {
       "maxDuration": 300,
-      "includeFiles": [
-        "public/site/index.html",
-        "server/database/migrations/**/*.sql"
-      ]
+      "includeFiles": "{public/site/**/*,server/database/migrations/**/*.sql}"
     }
   },
   "daemons": {
