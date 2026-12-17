@@ -44,7 +44,7 @@ if (process.env.NODE_ENV === "production") {
   if (!productionOrigin) {
     throw new Error("FATAL: FRONTEND_URL must be configured in production for strict CORS.");
   }
-  if (!process.env.DATABASE_URL) {
+  if (!process.env.DATABASE_URL && !process.env.VENTUREPILOT_POSTGRES_DATABASE_URL) {
     throw new Error("FATAL: DATABASE_URL must be configured in production.");
   }
 }

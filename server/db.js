@@ -6,7 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 
 const { Pool } = pg;
 
-export const isPostgres = Boolean(process.env.DATABASE_URL);
+export const databaseUrl =
+  process.env.DATABASE_URL || process.env.VENTUREPILOT_POSTGRES_DATABASE_URL || "";
+export const isPostgres = Boolean(databaseUrl);
 export const REQUIRED_SCHEMA_VERSION = "003_lease_generation_and_run_uniqueness";
 
 if (process.env.NODE_ENV === "production" && !isPostgres) {
@@ -25,7 +27,7 @@ export async function initDatabase() {
   if (isPostgres) {
     if (!pgPool) {
       pgPool = new Pool({
-        connectionString: process.env.DATABASE_URL,
+        connectionString: databaseUrl,
         ssl: process.env.PG_SSL === "true" ? { rejectUnauthorized: false } : false,
         max: Number(process.env.PG_POOL_MAX || 10),
         idleTimeoutMillis: 30000,

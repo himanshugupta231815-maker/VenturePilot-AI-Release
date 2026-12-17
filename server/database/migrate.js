@@ -42,7 +42,9 @@ export function getMigrationFiles() {
     });
 }
 
-export async function runPostgresMigrations(connectionString = process.env.DATABASE_URL) {
+export async function runPostgresMigrations(
+  connectionString = process.env.DATABASE_URL || process.env.VENTUREPILOT_POSTGRES_DATABASE_URL
+) {
   if (!connectionString) {
     throw new Error("DATABASE_URL environment variable is required to run PostgreSQL migrations.");
   }
