@@ -25,5 +25,6 @@ dist-ssr
 .env
 .env.*
 !.env.example
+/public/site/
 server/data/*.db
 server/data/*.db-*

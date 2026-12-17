@@ -1,0 +1,24 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "express",
+  "buildCommand": "npm run build",
+  "functions": {
+    "index.js": {
+      "maxDuration": 300,
+      "includeFiles": [
+        "public/site/index.html",
+        "server/database/migrations/**/*.sql"
+      ]
+    }
+  },
+  "daemons": {
+    "venturepilot-worker": {
+      "root": ".",
+      "entrypoint": "Dockerfile.worker",
+      "instances": {
+        "bom1": 1
+      },
+      "terminationGracePeriodSeconds": 60
+    }
+  }
+}

@@ -31,9 +31,17 @@ import { processAndStoreDocument } from "./services/documentService.js";
 import { buildReportData, streamReportPdf } from "./services/reportPdf.js";
 import { isVerifiedEvidence } from "./services/evidenceRules.js";
 import { cancelProjectJobs, enqueueResearchJob, startWorkerLoop } from "./worker.js";
+import { runPostgresMigrations } from "./database/migrate.js";
+
+const productionOrigin = process.env.FRONTEND_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL
+    ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+    : process.env.VERCEL_URL
+      ? `https://${process.env.VERCEL_URL}`
+      : "");
 
 if (process.env.NODE_ENV === "production") {
-  if (!process.env.FRONTEND_URL) {
+  if (!productionOrigin) {
     throw new Error("FATAL: FRONTEND_URL must be configured in production for strict CORS.");
   }
   if (!process.env.DATABASE_URL) {
@@ -44,8 +52,8 @@ if (process.env.NODE_ENV === "production") {
 export const app = express();
 const PORT = Number(process.env.PORT || 3001);
 
-const allowedOrigins = process.env.FRONTEND_URL
-  ? process.env.FRONTEND_URL.split(",").map((s) => s.trim())
+const allowedOrigins = productionOrigin
+  ? productionOrigin.split(",").map((s) => s.trim())
   : ["http://localhost:5173", "http://127.0.0.1:5173"];
 
 app.use(
@@ -74,6 +82,29 @@ const apiLimiter = rateLimit({
   legacyHeaders: false,
 });
 app.use("/api", apiLimiter);
+
+let serverlessInitialization = null;
+if (process.env.VERCEL) {
+  app.use("/api", async (_req, _res, next) => {
+    if (!serverlessInitialization) {
+      serverlessInitialization = (async () => {
+        await runPostgresMigrations();
+        await initDatabase();
+        await verifyDatabaseReadiness();
+        await seedInitialProjects();
+      })().catch((err) => {
+        serverlessInitialization = null;
+        throw err;
+      });
+    }
+    try {
+      await serverlessInitialization;
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+}
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -864,12 +895,14 @@ app.use((err, req, res, _next) => {
   });
 });
 
-const distPath = path.resolve(process.cwd(), "dist");
-if (fs.existsSync(distPath)) {
-  app.use(express.static(distPath));
+const siteIndexPath = path.resolve(process.cwd(), "public", "site", "index.html");
+if (fs.existsSync(siteIndexPath)) {
+  if (!process.env.VERCEL) {
+    app.use(express.static(path.resolve(process.cwd(), "public")));
+  }
   app.get("/{*splat}", (req, res, next) => {
     if (req.path.startsWith("/api")) return next();
-    res.sendFile(path.join(distPath, "index.html"));
+    res.sendFile(siteIndexPath);
   });
 }
 
@@ -892,7 +925,7 @@ export async function startServer(port = PORT) {
   });
 }
 
-if (process.env.NODE_ENV !== "test" && !process.env.VITEST) {
+if (process.env.NODE_ENV !== "test" && !process.env.VITEST && !process.env.VERCEL) {
   startServer().catch((err) => {
     console.error("Startup failed:", err);
     process.exit(1);
