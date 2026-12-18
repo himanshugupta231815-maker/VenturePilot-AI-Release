@@ -31,6 +31,7 @@ import { processAndStoreDocument } from "./services/documentService.js";
 import { buildReportData, streamReportPdf } from "./services/reportPdf.js";
 import { isVerifiedEvidence } from "./services/evidenceRules.js";
 import { cancelProjectJobs, enqueueResearchJob, startWorkerLoop } from "./worker.js";
+import { onDemandAvailable, resumeResearchJob, scheduleResearchJob } from "./onDemandResearch.js";
 import { runPostgresMigrations } from "./database/migrate.js";
 
 const productionOrigin = process.env.FRONTEND_URL ||
@@ -187,6 +188,7 @@ async function loadFullProject(project) {
     documents,
     reports,
     jobs,
+    onDemandAvailable,
   };
 }
 
@@ -216,7 +218,7 @@ app.get("/api/health/ready", async (_req, res) => {
     const workerFresh =
       activeWorker && Date.now() - new Date(activeWorker.last_heartbeat_at).getTime() < 45000;
 
-    if (process.env.NODE_ENV === "production" && !workerFresh) {
+    if (process.env.NODE_ENV === "production" && !workerFresh && !onDemandAvailable) {
       return res.status(503).json({
         ok: false,
         database: isPostgres ? "postgresql_connected" : "sqlite_connected",
@@ -230,7 +232,8 @@ app.get("/api/health/ready", async (_req, res) => {
       ok: true,
       database: isPostgres ? "postgresql_connected" : "sqlite_connected",
       schemaVersion: REQUIRED_SCHEMA_VERSION,
-      workerReady: Boolean(workerFresh || process.env.NODE_ENV !== "production"),
+      workerReady: Boolean(workerFresh || onDemandAvailable || process.env.NODE_ENV !== "production"),
+      workerMode: onDemandAvailable ? "on_demand" : "background",
       activeQueueDepth: Number(q?.cnt || 0),
     });
   } catch (err) {
@@ -322,6 +325,7 @@ app.post("/api/projects", requireAuth, async (req, res, next) => {
       userId: req.user.id,
       jobType: "full_pipeline",
     });
+    scheduleResearchJob(jobId);
 
     const project = await queryOne("SELECT * FROM projects WHERE id = ?", [projectId]);
     res.status(201).json({ project, researchRunId, jobId });
@@ -420,6 +424,7 @@ app.post("/api/research/:slug/retry", requireAuth, requireProjectOwner, async (r
       userId: req.user.id,
       jobType: "full_pipeline",
     });
+    scheduleResearchJob(jobId);
     res.json({
       ok: true,
       researchRunId,
@@ -427,6 +432,14 @@ app.post("/api/research/:slug/retry", requireAuth, requireProjectOwner, async (r
       runNumber,
       message: `Research run #${runNumber} queued.`,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+app.post("/api/research/:slug/resume", requireAuth, requireProjectOwner, async (req, res, next) => {
+  try {
+    res.json({ scheduled: await resumeResearchJob(req.project.id) });
   } catch (err) {
     next(err);
   }
@@ -726,13 +739,14 @@ app.post("/api/projects/:slug/review", requireAuth, requireProjectOwner, async (
     );
 
     if (decision === "revision_requested") {
-      await enqueueResearchJob({
+      const { jobId } = await enqueueResearchJob({
         projectId: req.project.id,
         userId: req.user.id,
         jobType: "revision",
         targetAgent: targetAgent || "market",
         revisionNotes: (feedback || "").trim(),
       });
+      scheduleResearchJob(jobId);
     }
 
     const updatedProject = await queryOne("SELECT * FROM projects WHERE id = ?", [req.project.id]);

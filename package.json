@@ -20,6 +20,7 @@
     "test:postgres": "node --test tests/postgres.test.js"
   },
   "dependencies": {
+    "@vercel/functions": "^4.0.4",
     "concurrently": "^10.1.0",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",

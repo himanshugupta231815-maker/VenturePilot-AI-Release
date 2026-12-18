@@ -86,10 +86,33 @@ export function WorkDetailPage() {
     fetchWorkspace();
   }, [fetchWorkspace]);
 
+  // Resume queued work when an earlier function invocation ended or a user
+  // returns to a project created while the background worker was paused.
+  const resumable = Boolean(
+    data?.onDemandAvailable && user &&
+    String(user.id) === String(data?.project?.user_id) &&
+    ["queued", "retrying", "running"].includes(data?.jobs?.[0]?.status)
+  );
+  useEffect(() => {
+    if (!resumable) return;
+    const resume = () => apiFetch(`/api/research/${slug}/resume`, { method: "POST" }).catch(() => {});
+    resume();
+    const timer = setInterval(resume, 20000);
+    return () => clearInterval(timer);
+  }, [resumable, slug]);
+
   // Real-time SSE progress stream while job is queued or researching
   useEffect(() => {
     const status = data?.project?.status;
-    if (status !== "queued" && status !== "researching") return;
+    const jobStatus = data?.jobs?.[0]?.status;
+    if (!["queued", "researching"].includes(status) &&
+        !["queued", "retrying", "running"].includes(jobStatus)) return;
+
+    // A long-lived event stream consumes a function invocation on Vercel.
+    if (data?.onDemandAvailable) {
+      const poll = setInterval(fetchWorkspace, 8000);
+      return () => clearInterval(poll);
+    }
 
     const es = new EventSource(apiUrl(`/api/projects/${slug}/events`), {
       withCredentials: true,
@@ -112,7 +135,7 @@ export function WorkDetailPage() {
       es.close();
       clearInterval(fallbackPoll);
     };
-  }, [data?.project?.status, slug, fetchWorkspace]);
+  }, [data?.project?.status, data?.jobs?.[0]?.status, data?.onDemandAvailable, slug, fetchWorkspace]);
 
   const handleDownloadPdf = async () => {
     try {

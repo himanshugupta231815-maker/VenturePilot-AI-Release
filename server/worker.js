@@ -142,21 +142,22 @@ export async function cancelProjectJobs(projectId) {
   return { queuedCancelled: queuedCancel.changes, runningCancellationRequested: runningReq.changes };
 }
 
-export async function claimNextJob(customWorkerId = WORKER_ID) {
+export async function claimNextJob(customWorkerId = WORKER_ID, jobId = null) {
   if (isShuttingDown) return null;
   const now = new Date().toISOString();
   const leaseUntil = new Date(Date.now() + LEASE_MS).toISOString();
 
   return withTransaction(async (tx) => {
+    const targetClause = jobId == null ? "" : " AND id = ?";
     const selectSql = isPostgres
       ? `SELECT * FROM research_jobs
-         WHERE status IN ('queued', 'retrying') AND next_run_at <= ?
+         WHERE status IN ('queued', 'retrying') AND next_run_at <= ?${targetClause}
          ORDER BY id ASC LIMIT 1 FOR UPDATE SKIP LOCKED`
       : `SELECT * FROM research_jobs
-         WHERE status IN ('queued', 'retrying') AND next_run_at <= ?
+         WHERE status IN ('queued', 'retrying') AND next_run_at <= ?${targetClause}
          ORDER BY id ASC LIMIT 1`;
 
-    const job = await tx.queryOne(selectSql, [now]);
+    const job = await tx.queryOne(selectSql, jobId == null ? [now] : [now, jobId]);
     if (!job) return null;
 
     const nextGen = Number(job.lease_generation || 0) + 1;
@@ -200,14 +201,17 @@ export async function assertJobOwnership(jobId, workerId, leaseGeneration) {
   return row;
 }
 
-export async function tickWorker(customWorkerId = WORKER_ID) {
+export async function tickWorker(customWorkerId = WORKER_ID, jobId = null, shutdownSignal = null) {
   if (isShuttingDown || activeCount >= MAX_CONCURRENCY) return false;
-  const job = await claimNextJob(customWorkerId);
+  const job = await claimNextJob(customWorkerId, jobId);
   if (!job) return false;
 
   activeCount += 1;
   const leaseGeneration = Number(job.lease_generation || 1);
   const abortController = new AbortController();
+  const onShutdown = () => abortController.abort("WORKER_SHUTDOWN");
+  if (shutdownSignal?.aborted) onShutdown();
+  else shutdownSignal?.addEventListener("abort", onShutdown, { once: true });
   activeJobControllers.set(job.id, abortController);
   let ownershipLost = false;
 
@@ -259,6 +263,9 @@ export async function tickWorker(customWorkerId = WORKER_ID) {
       signal: abortController.signal,
       checkCancelled: async () => {
         if (abortController.signal.aborted) {
+          if (abortController.signal.reason === "WORKER_SHUTDOWN") {
+            throw new Error("WORKER_SHUTDOWN");
+          }
           if (abortController.signal.reason === "LEASE_LOST") {
             ownershipLost = true;
             throw new Error("LEASE_LOST");
@@ -319,7 +326,7 @@ export async function tickWorker(customWorkerId = WORKER_ID) {
       return true;
     }
 
-    if (abortController.signal.reason === "WORKER_SHUTDOWN") {
+    if (abortController.signal.reason === "WORKER_SHUTDOWN" && job.attempts < job.max_attempts) {
       await execute(
         `UPDATE research_jobs SET status = 'retrying', locked_at = '', locked_by = '', lease_expires_at = '', next_run_at = ?, updated_at = ?
          WHERE id = ? AND status = 'running' AND locked_by = ? AND lease_generation = ?`,
@@ -338,7 +345,7 @@ export async function tickWorker(customWorkerId = WORKER_ID) {
     const backoffMs = Math.pow(2, Number(updatedJob?.attempts || 1)) * 4000;
     const nextRun = new Date(Date.now() + backoffMs).toISOString();
 
-    await execute(
+    const failure = await execute(
       `UPDATE research_jobs
        SET status = ?, locked_at = '', locked_by = '', lease_expires_at = '', next_run_at = ?, last_error = ?, updated_at = ?
        WHERE id = ? AND status = 'running' AND locked_by = ? AND lease_generation = ?`,
@@ -352,8 +359,16 @@ export async function tickWorker(customWorkerId = WORKER_ID) {
         leaseGeneration,
       ]
     );
+    if (!shouldRetry && failure.changes === 1) {
+      await execute(
+        "UPDATE research_runs SET status = 'failed', completed_at = ?, error_message = ? WHERE id = ?",
+        [now, String(err.message || "Unknown worker error").slice(0, 500), job.research_run_id]
+      );
+      await execute("UPDATE projects SET status = 'failed', updated_at = ? WHERE id = ?", [now, job.project_id]);
+    }
   } finally {
     clearInterval(jobHeartbeat);
+    shutdownSignal?.removeEventListener("abort", onShutdown);
     activeJobControllers.delete(job.id);
     activeCount -= 1;
   }
