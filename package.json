@@ -7,7 +7,7 @@
     "dev": "concurrently \"npm:dev:server\" \"npm:dev:client\"",
     "dev:client": "vite",
     "dev:server": "node server/index.js",
-    "build": "vite build && node scripts/package-vercel-site.mjs",
+    "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
     "start": "node server/index.js",

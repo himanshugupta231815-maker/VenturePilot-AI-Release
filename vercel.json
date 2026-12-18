@@ -1,21 +1,21 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "express",
+  "framework": "vite",
   "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "functions": {
-    "index.js": {
+    "api/*.js": {
       "maxDuration": 300,
-      "includeFiles": "{public/site/**/*,server/database/migrations/**/*.sql}"
+      "includeFiles": "server/database/migrations/**/*.sql"
     }
   },
-  "daemons": {
-    "venturepilot-worker": {
-      "root": ".",
-      "entrypoint": "Dockerfile.worker",
-      "instances": {
-        "bom1": 1
-      },
-      "terminationGracePeriodSeconds": 60
-    }
-  }
+  "rewrites": [
+    { "source": "/about", "destination": "/index.html" },
+    { "source": "/works/:path*", "destination": "/index.html" },
+    { "source": "/service", "destination": "/index.html" },
+    { "source": "/blog/:path*", "destination": "/index.html" },
+    { "source": "/playground", "destination": "/index.html" },
+    { "source": "/contact", "destination": "/index.html" },
+    { "source": "/auth", "destination": "/index.html" }
+  ]
 }
