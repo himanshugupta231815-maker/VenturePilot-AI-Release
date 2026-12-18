@@ -18,9 +18,17 @@ export async function apiFetch(path, options = {}) {
     if (csrf) headers["X-CSRF-Token"] = csrf;
   }
 
-  return fetch(apiUrl(path), {
-    ...options,
-    headers,
-    credentials: "include",
-  });
+  const timeout = path.startsWith("/api/auth/") ? AbortSignal.timeout(30000) : null;
+  const signal = timeout && options.signal ? AbortSignal.any([timeout, options.signal]) : timeout || options.signal;
+  try {
+    return await fetch(apiUrl(path), {
+      ...options,
+      headers,
+      signal,
+      credentials: "include",
+    });
+  } catch (err) {
+    if (timeout?.aborted) throw new Error("Sign-in is taking longer than expected. Please try again.");
+    throw err;
+  }
 }

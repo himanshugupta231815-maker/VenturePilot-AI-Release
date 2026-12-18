@@ -29,10 +29,19 @@ export async function initDatabase() {
       pgPool = new Pool({
         connectionString: databaseUrl,
         ssl: process.env.PG_SSL === "true" ? { rejectUnauthorized: false } : false,
-        max: Number(process.env.PG_POOL_MAX || 10),
+        max: Number(process.env.PG_POOL_MAX || (process.env.VERCEL ? 3 : 10)),
         idleTimeoutMillis: 30000,
+        connectionTimeoutMillis: 10000,
       });
-      await pgPool.query("SELECT 1");
+      pgPool.on("error", (err) => console.error("PostgreSQL pool error:", err.message));
+      try {
+        await pgPool.query("SELECT 1");
+      } catch (err) {
+        const failedPool = pgPool;
+        pgPool = null;
+        await failedPool.end().catch(() => {});
+        throw err;
+      }
     }
     return;
   }
@@ -485,13 +494,6 @@ export function slugify(text) {
 
 export async function seedInitialProjects() {
   await initDatabase();
-
-  // Remove any legacy hardcoded demo user
-  const demoUser = await queryOne("SELECT id FROM users WHERE email = ?", ["founder@venturepilot.ai"]);
-  if (demoUser) {
-    await execute("UPDATE projects SET user_id = NULL WHERE user_id = ? AND is_public_demo = 1", [demoUser.id]);
-    await execute("DELETE FROM users WHERE id = ?", [demoUser.id]);
-  }
 
   const countRow = await queryOne("SELECT COUNT(*) as cnt FROM projects WHERE is_public_demo = 1");
   if (countRow && Number(countRow.cnt) > 0) return;

@@ -93,13 +93,25 @@ app.use("/api", apiLimiter);
 
 let serverlessInitialization = null;
 if (process.env.VERCEL) {
-  app.use("/api", async (_req, _res, next) => {
+  app.use("/api", async (req, _res, next) => {
+    // An anonymous session check can return 401 without waking PostgreSQL.
+    if (req.path === "/auth/me" && !req.cookies?.vp_session && !req.headers.authorization) {
+      return next();
+    }
     if (!serverlessInitialization) {
       serverlessInitialization = (async () => {
-        await runPostgresMigrations();
         await initDatabase();
-        await verifyDatabaseReadiness();
-        await seedInitialProjects();
+        let currentSchema = null;
+        try {
+          currentSchema = await queryOne("SELECT version FROM schema_migrations WHERE version = ?", [REQUIRED_SCHEMA_VERSION]);
+        } catch (err) {
+          if (err.code !== "42P01") throw err;
+        }
+        if (!currentSchema) {
+          const migration = await runPostgresMigrations();
+          await verifyDatabaseReadiness();
+          if (migration.appliedNow.length) await seedInitialProjects();
+        }
       })().catch((err) => {
         serverlessInitialization = null;
         throw err;
