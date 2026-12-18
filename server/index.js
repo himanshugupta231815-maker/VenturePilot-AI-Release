@@ -52,9 +52,16 @@ if (process.env.NODE_ENV === "production") {
 export const app = express();
 const PORT = Number(process.env.PORT || 3001);
 
-const allowedOrigins = productionOrigin
+const configuredOrigins = productionOrigin
   ? productionOrigin.split(",").map((s) => s.trim())
   : ["http://localhost:5173", "http://127.0.0.1:5173"];
+// Vercel's generated deployment and branch URLs also serve this app.
+const deploymentOrigins = process.env.VERCEL
+  ? [process.env.VERCEL_URL, process.env.VERCEL_BRANCH_URL]
+      .filter(Boolean)
+      .map((host) => `https://${host}`)
+  : [];
+const allowedOrigins = [...configuredOrigins, ...deploymentOrigins];
 
 app.use(
   cors({
