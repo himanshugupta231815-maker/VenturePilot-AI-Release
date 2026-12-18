@@ -491,7 +491,7 @@ export function WorkDetailPage() {
           {/* TAB 1: MULTI-AGENT EXECUTION STATUS */}
           {activeTab === "agents" && (
             <div style={{ display: "flex", flexDirection: "column", gap: 24 }}>
-              {latestRun?.status === "failed" && (
+              {latestRun?.status === "failed" && !["queued", "retrying", "running"].includes(data?.jobs?.[0]?.status) && (
                 <div
                   className="type-small"
                   style={{
@@ -511,6 +511,9 @@ export function WorkDetailPage() {
                     <strong>Research Run #{latestRun.run_number} Failed:</strong>{" "}
                     {(() => {
                       const raw = latestRun.error_message || "";
+                      if (/quota|rate limit|RESOURCE_EXHAUSTED|\b429\b/i.test(raw)) {
+                        return "Gemini’s free-tier limit was reached. Please wait for the quota to reset before retrying.";
+                      }
                       try {
                         const parsed = JSON.parse(raw);
                         return parsed?.error?.message || raw;

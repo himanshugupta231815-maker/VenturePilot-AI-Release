@@ -342,7 +342,10 @@ export async function tickWorker(customWorkerId = WORKER_ID, jobId = null, shutd
       updatedJob &&
       Number(updatedJob.attempts) < Number(updatedJob.max_attempts) &&
       !String(err.message).includes("No permitted LLM API key");
-    const backoffMs = Math.pow(2, Number(updatedJob?.attempts || 1)) * 4000;
+    const quotaLimited = /quota|rate limit|RESOURCE_EXHAUSTED|\b429\b/i.test(String(err.message));
+    const backoffMs = quotaLimited
+      ? Math.pow(2, Number(updatedJob?.attempts || 1) - 1) * 30000
+      : Math.pow(2, Number(updatedJob?.attempts || 1)) * 4000;
     const nextRun = new Date(Date.now() + backoffMs).toISOString();
 
     const failure = await execute(

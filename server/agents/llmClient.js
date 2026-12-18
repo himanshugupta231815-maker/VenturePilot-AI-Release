@@ -154,7 +154,9 @@ async function callProviderOnce(cfg, systemPrompt, userPrompt, externalSignal = 
         return {
           ok: false,
           reason: res.status === 429 ? "rate_limit_or_quota_exceeded" : `http_${res.status}`,
-          error: errText.slice(0, 240) || `Gemini HTTP ${res.status}`,
+          error: res.status === 429
+            ? "Gemini quota or rate limit reached (429)."
+            : errText.slice(0, 240) || `Gemini HTTP ${res.status}`,
         };
       }
 
@@ -265,6 +267,8 @@ async function callProviderWithRetry(cfg, systemPrompt, userPrompt, signal = nul
         return { ok: false, reason: "cancelled", error: "Cancelled by signal." };
       }
       lastRes = res;
+      // Let the job scheduler retry quota failures with a longer delay.
+      if (res.reason === "rate_limit_or_quota_exceeded") break;
       const isRetryable =
         res.reason === "rate_limit_or_quota_exceeded" ||
         RETRYABLE_STATUS.has(Number(res.reason?.replace("http_", "")));
