@@ -4,12 +4,13 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "functions": {
-    "api/*.js": {
+    "api/index.js": {
       "maxDuration": 300,
       "includeFiles": "server/database/migrations/**/*.sql"
     }
   },
   "rewrites": [
+    { "source": "/api/:path*", "destination": "/api/index?__route=:path*" },
     { "source": "/about", "destination": "/index.html" },
     { "source": "/works/:path*", "destination": "/index.html" },
     { "source": "/service", "destination": "/index.html" },
